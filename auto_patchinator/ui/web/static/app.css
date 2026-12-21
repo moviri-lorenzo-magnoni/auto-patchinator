@@ -420,12 +420,13 @@ input:focus, select:focus { border-color: var(--ink); }
 .segmented.small span { padding: 4px var(--s3); font-size: 13px; }
 
 /* Branches: the step drawn like a git history, on the page itself as the rail is. Every
-   line runs at 15-17 px, the middle of the glyph column of a row (8 px padding + 8 px).
-   The lines sit above the row backgrounds, so a hovered or selected row never cuts
-   them, and below the glyphs; hollow glyphs are filled with the page colour so the line
-   does not show through. Each branch after the first draws its own fork and merge: a
-   2 px corner from the line on its left (one column and one gap back) to its own. */
-.graph { --branch-gap: var(--s4); margin-top: var(--s4); }
+   line runs at 15-17 px from a column's left edge, the middle of a row's glyph column
+   (8 px padding + 8 px). The lines sit above the row backgrounds, so a hovered or
+   selected row never cuts them, and below the glyphs; hollow glyphs are filled with the
+   page colour so the line does not show through. Each host is its own branch: its own
+   curve out of the trunk and back (SVG, drawn by drawLinks), a label like a git ref, and
+   a line in its host's state. The trunk stays neutral. */
+.graph { --branch-gap: var(--s6); margin-top: var(--s4); }
 .graph .trunk, .graph .branch { position: relative; }
 .graph .trunk::before, .graph .branch::before {
   content: "";
@@ -438,25 +439,35 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph .trunk.post { padding-top: var(--s2); }
 .graph .trunk.post::before { top: 0; bottom: 14px; }     /* down to the end lamp */
 .graph .trunk .acts, .graph .node { max-width: 480px; }
+.graph .fan { position: relative; overflow-x: auto; }   /* many hosts: the branches scroll, the trunk stays */
+.graph .links { display: block; overflow: visible; }
+.graph .curve { fill: none; stroke: var(--rule); stroke-width: 2; }
 .graph .branches {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr);
   column-gap: var(--branch-gap);
-  overflow-x: auto;   /* many hosts: the branches scroll, the trunk stays */
 }
-.graph .branch { min-width: 0; padding: var(--s5) 0; }
+.graph .branch { min-width: 0; padding: var(--s2) 0 var(--s3); }
 .graph .branch::before { top: 0; bottom: 0; }
-.graph .branch:not(:first-child)::before { top: 16px; bottom: 16px; }
-.graph .branch h3 { font-size: 14px; padding-left: 32px; margin-bottom: var(--s1); overflow-wrap: anywhere; }
-.graph .fork, .graph .merge {
-  position: absolute; z-index: 1;
-  left: calc(15px - 100% - var(--branch-gap));
-  width: calc(100% + var(--branch-gap) + 2px);
-  height: 16px;
-  border: 0 solid var(--rule);
-  border-right-width: 2px;
+.graph .branch h3 {
+  width: fit-content; max-width: calc(100% - 32px);
+  margin: 0 0 var(--s2) 32px; padding: 2px var(--s2);
+  font-size: 14px; overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 1px solid var(--hairline); border-radius: 4px;
 }
-.graph .fork { top: 0; border-top-width: 2px; border-top-right-radius: 12px; }
-.graph .merge { bottom: 0; border-bottom-width: 2px; border-bottom-right-radius: 12px; }
+/* a branch's line, curves and label edge in its host's state */
+.graph .branch[data-state="running"]::before { background: var(--dry); }
+.graph .branch[data-state="done"]::before { background: var(--go); }
+.graph .branch[data-state="failed"]::before { background: var(--stop); }
+.graph .branch[data-state="waiting"]::before { background: var(--hand); }
+.graph .curve.running { stroke: var(--dry); }
+.graph .curve.done { stroke: var(--go); }
+.graph .curve.failed { stroke: var(--stop); }
+.graph .curve.waiting { stroke: var(--hand); }
+.graph .branch[data-state="running"] h3 { border-color: var(--dry); }
+.graph .branch[data-state="done"] h3 { border-color: var(--go); }
+.graph .branch[data-state="failed"] h3 { border-color: var(--stop); }
+.graph .branch[data-state="waiting"] h3 { border-color: var(--hand); }
 .graph .act { margin: 0; }
 .graph .act:not(:last-child)::before { content: none; }  /* the branch draws one line */
 .graph .act:focus-visible { outline-offset: -2px; }        /* the scrolling branches clip outside */

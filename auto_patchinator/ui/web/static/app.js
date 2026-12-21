@@ -573,6 +573,7 @@
         : null,
       S.layout === "branches" ? graphView(R, st) : boxes(),
     );
+    if (S.layout === "branches") drawLinks(view);
     if (focusedKey) {
       const again = view.querySelector(`li.act[data-key="${CSS.escape(focusedKey)}"]`);
       if (again) again.focus();
@@ -588,8 +589,10 @@
   }
 
   // Branches: the step drawn like a git history. One line from the start (the actions
-  // before the hosts) forks into a branch per host; the branches join again for the
-  // actions after the hosts and the end of the step. The lines are drawn by CSS.
+  // before the hosts) splits into a separate branch per host, each with its own curve
+  // out and back in; the branches join again for the actions after the hosts and the
+  // end of the step. A branch's line takes its host's state. The straight lines are
+  // CSS; the curves need the columns' positions, so drawLinks adds them after layout.
   function graphView(R, st) {
     const list = (scope) => {
       const keys = st.lanes.get(scope) || [];
@@ -597,26 +600,77 @@
     };
     const hosts = [...st.lanes.keys()].filter((scope) => !isGroup(scope));
     const state = stepState(R, st);
-    const forked = hosts.length > 1;
     return h("div", { class: "graph" },
       h("div", { class: "trunk pre" },
         graphNode(`Start of step ${st.step}`, state === "pending" ? "pending" : "started"),
         list("__pre_group__"),
       ),
       hosts.length
-        ? h("div", { class: "branches" }, hosts.map((host, i) =>
-            h("section", { class: "branch", "aria-label": `Branch of ${host}` },
-              forked && i > 0 ? h("span", { class: "fork", "aria-hidden": "true" }) : null,
-              h("h3", { text: host }),
-              list(host),
-              forked && i > 0 ? h("span", { class: "merge", "aria-hidden": "true" }) : null,
-            )))
+        ? h("div", { class: "fan" },
+            linkBand("fork"),
+            h("div", { class: "branches" }, hosts.map((host) =>
+              h("section", { class: "branch", "aria-label": `Branch of ${host}`, dataset: { state: branchState(R, st.lanes.get(host)) } },
+                h("h3", { text: host }),
+                list(host),
+              ))),
+            linkBand("merge"),
+          )
         : null,
       h("div", { class: "trunk post" },
         list("__post_group__"),
         graphNode(`End of step ${st.step}`, state === "done" ? "done" : "pending"),
       ),
     );
+  }
+
+  // One host's branch: the state its line is drawn in.
+  function branchState(R, keys) {
+    const acts = keys.map((k) => R.actions.get(k));
+    if (acts.some((a) => a.waiting)) return "waiting";
+    if (acts.some((a) => a.status === "failed")) return "failed";
+    if (acts.some((a) => a.status === "running")) return "running";
+    if (acts.every((a) => a.status === "success" || a.status === "skipped")) return "done";
+    if (acts.some((a) => a.status !== "pending")) return "running"; // between two actions
+    return "pending";
+  }
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const LINK_HEIGHT = 40;
+
+  function linkBand(kind) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", `links ${kind}`);
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.setAttribute("height", String(LINK_HEIGHT));
+    return svg;
+  }
+
+  // A curve per branch, from the trunk (x 16, the middle of a row's glyph column) to the
+  // middle of the branch's own glyph column, and back for the merge. The grey ones are
+  // drawn first, so a coloured branch is never hidden where the curves leave the trunk.
+  function drawLinks(view) {
+    const order = { pending: 0, done: 1, running: 2, failed: 3, waiting: 4 };
+    for (const fan of view.querySelectorAll(".fan")) {
+      const branches = [...fan.querySelectorAll(".branch")]
+        .sort((a, b) => order[a.dataset.state] - order[b.dataset.state]);
+      const width = Math.max(fan.querySelector(".branches").scrollWidth, fan.clientWidth);
+      const x0 = 16, H = LINK_HEIGHT, mid = H / 2;
+      for (const band of fan.querySelectorAll("svg.links")) {
+        const fork = band.classList.contains("fork");
+        band.setAttribute("width", String(width));
+        band.setAttribute("viewBox", `0 0 ${width} ${H}`);
+        band.replaceChildren(...branches.map((b) => {
+          const x = b.offsetLeft + 16;
+          const path = document.createElementNS(SVG_NS, "path");
+          path.setAttribute("d", fork
+            ? `M ${x0} 0 C ${x0} ${mid} ${x} ${mid} ${x} ${H}`
+            : `M ${x} 0 C ${x} ${mid} ${x0} ${mid} ${x0} ${H}`);
+          path.setAttribute("class", `curve ${b.dataset.state}`);
+          return path;
+        }));
+      }
+    }
   }
 
   function graphNode(text, state) {
@@ -1413,6 +1467,7 @@
   async function init() {
     wireTheme();
     wireRunView();
+    window.addEventListener("resize", () => { if (S.layout === "branches") drawLinks($("step-view")); });
     wire();
     try {
       S.status = await api("GET", "/api/status");
