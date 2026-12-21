@@ -164,7 +164,7 @@ def test_prepare_resolves_the_plan_and_refuses_unknown_paths(client):
     assert [s["step"] for s in prep["steps"]] == [2, 4, 5, 7]
     assert prep["steps"][0]["hosts"] == ["prdmilbbspkfw01"]
     assert prep["steps"][0]["host_categories"] == ["MI FW"]
-    assert prep["resumable"] is None
+    assert prep["resumable"] is None and prep["resumable_dry"] is None
     assert prep["credentials"]["pas"] is False
 
     assert client.post("/api/run/prepare", json={"plan": "/etc/passwd"}).status_code == 404
@@ -312,11 +312,13 @@ def test_stop_answers_the_open_question_and_keeps_the_progress(client, tmp_path)
 
     state = _wait_for(client, lambda s: s["activity"]["status"] != "running")
     assert state["activity"]["result"]["outcome"] == "stopped"
-    assert list((tmp_path / "state").glob("*.json")), "the progress should be kept for a resume"
+    assert list((tmp_path / "state" / "dry-run").glob("*.json")), "the progress should be kept for a resume"
+    assert not list((tmp_path / "state").glob("*.json")), "a dry run keeps its progress apart from the LIVE runs'"
 
     # starting the same plan again offers the resume, and a resumed run says what is already done
     prep = client.post("/api/run/prepare", json={"plan": "ci_fixture.xlsx"}).json()
-    assert prep["resumable"]["matches"] is True
+    assert prep["resumable_dry"]["matches"] is True
+    assert prep["resumable"] is None, "a LIVE start must never be offered a dry run's progress"
     _start_dry_run(client)
     state = _wait_for(client, lambda s: s["questions"] and s["questions"][0]["kind"] == "resume")
     client.post(f"/api/questions/{state['questions'][0]['id']}", json={"answer": "resume"})
@@ -363,4 +365,4 @@ def test_closing_the_server_stops_a_waiting_run_and_saves_it(tmp_path):
     # leaving the block ran the shutdown: it answered the questions and waited for the run
     activity = app.state.gui.activity
     assert activity.status == "done" and activity.result["outcome"] == "stopped"
-    assert list((tmp_path / "state").glob("*.json"))
+    assert list((tmp_path / "state" / "dry-run").glob("*.json"))

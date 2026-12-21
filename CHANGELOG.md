@@ -37,6 +37,13 @@
   report line, so a failed bootstrap is retried without redoing the members. `captain_switch
   --action dynamic` runs them in order and stops at the first failure. A run saved before this
   change no longer matches the plan and is replaced by a fresh one.
+- Dry and LIVE runs keep their progress apart: a dry run saves it in `state/dry-run/`, a LIVE run in
+  `state/`, and every saved run records its mode (`RunState.dry_run`). A run is offered for resume only
+  in its own mode, so a LIVE run can never take over a dry run's progress (it would skip every action
+  the dry run marked done), and a dry run never prunes or deletes a LIVE run's state. Files saved
+  before this change carry no mode and stay where they are (`state/`, the LIVE side). The plan
+  preview reports the stopped run of the selected mode (`/api/run/prepare` returns `resumable` for
+  LIVE and `resumable_dry`).
 - A dry run has a pace: each simulated action takes 10 s by default (`--dry-run-seconds S`, or
   **Seconds per action** in the GUI; 0 = at once, at most 600), so it looks like a real run. A stop
   cuts the hold short; the library default (`RunOptions`) stays 0, so the tests stay fast.

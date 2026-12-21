@@ -39,7 +39,9 @@ from starlette.datastructures import MutableHeaders
 
 from auto_patchinator import __version__
 from auto_patchinator.app.checks import HEALTHCHECK_CHOICES, IDENTITY_CHOICES, run_connectivity_check, run_health_check
-from auto_patchinator.app.session import DEFAULT_DRY_RUN_SECONDS, MAX_DRY_RUN_SECONDS, RunOptions, RunSession
+from auto_patchinator.app.session import (
+    DEFAULT_DRY_RUN_SECONDS, MAX_DRY_RUN_SECONDS, RunOptions, RunSession, run_state_dir,
+)
 from auto_patchinator.app.wave import DEFAULT_TEAM_FILTERS, describe_plan, prepare_wave
 from auto_patchinator.config.inventory import Inventory, load_inventory
 from auto_patchinator.config.paths import PLANS_DIR, discover_plans, resolve_inventory_path
@@ -458,15 +460,21 @@ def create_app(config: GuiConfig) -> FastAPI:
         inventory = gui.inventory()
         prep = prepare_wave(str(path), inventory, body.team_filter)
         splunk_api, streamsets_api = load_splunk_api_credentials(), load_streamsets_api_credentials()
-        resumable = None
-        found = store.find_incomplete_run(config.state_dir)
-        if found is not None:
+
+        def resumable(dry_run: bool):
+            """The stopped run a start in this mode would offer to resume, if any."""
+            found = store.find_incomplete_run(run_state_dir(config.state_dir, dry_run))
+            if found is None:
+                return None
             try:
                 existing = store.load(found)
-                resumable = {"run_id": existing.run_id, "updated_at": existing.updated_at,
-                             "matches": store.state_matches_plan(existing, prep.run_plan)}
             except (OSError, ValueError, KeyError, TypeError):
                 _log.warning("unreadable state file %s", found, exc_info=True)
+                return None
+            matches = (store.state_matches_plan(existing, prep.run_plan)
+                       and existing.dry_run in (None, dry_run))
+            return {"run_id": existing.run_id, "updated_at": existing.updated_at, "matches": matches}
+
         gateway_host, gateway_port = inventory.pas_gateway_address()
         return {
             "plan": str(path),
@@ -475,7 +483,8 @@ def create_app(config: GuiConfig) -> FastAPI:
             "warnings": prep.warnings,
             "steps": describe_plan(prep.run_plan, inventory, splunk_api, streamsets_api),
             "credentials": gui.credential_status(),
-            "resumable": resumable,
+            "resumable": resumable(False),       # what a LIVE start would find
+            "resumable_dry": resumable(True),    # what a dry run would find (kept apart, state/dry-run)
             "gateway": f"{gateway_host}:{gateway_port}" if gateway_host else None,
         }
 

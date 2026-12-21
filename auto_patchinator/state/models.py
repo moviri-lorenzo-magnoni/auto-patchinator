@@ -130,6 +130,9 @@ class RunState:
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
     current_step: int | None = None
+    # True for a dry run, False for a LIVE one, None in a file saved before 0.2 recorded
+    # it. A run is never resumed in the other mode (RunSession._choose_state).
+    dry_run: bool | None = None
 
     def touch(self) -> None:
         self.updated_at = now_iso()
@@ -147,6 +150,7 @@ class RunState:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "current_step": self.current_step,
+            "dry_run": self.dry_run,
         }
 
     @staticmethod
@@ -160,4 +164,5 @@ class RunState:
             created_at=data["created_at"],
             updated_at=data["updated_at"],
             current_step=data.get("current_step"),
+            dry_run=data.get("dry_run"),
         )

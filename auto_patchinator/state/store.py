@@ -13,6 +13,7 @@ def build_initial_state(
     excel_path: str | Path,
     host_source: str,
     run_plan: list[RunStepPlan],
+    dry_run: bool | None = None,
 ) -> RunState:
     steps: dict[int, StepState] = {}
     order: list[int] = []
@@ -35,6 +36,7 @@ def build_initial_state(
         host_source=host_source,
         step_order=order,
         steps=steps,
+        dry_run=dry_run,
     )
 
 

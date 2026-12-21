@@ -42,6 +42,17 @@ MAX_DRY_RUN_SECONDS = 600
 DEFAULT_DRY_RUN_SECONDS = 10
 
 
+# A dry run keeps its progress here, under the state directory, apart from the LIVE runs':
+# neither mode can find, resume or delete the other's saved run (a resumed LIVE run would
+# skip every action a dry run had marked done).
+DRY_RUN_STATE_SUBDIR = "dry-run"
+
+
+def run_state_dir(state_dir: str, dry_run: bool) -> str:
+    """Where a run of this mode keeps its progress."""
+    return str(Path(state_dir) / DRY_RUN_STATE_SUBDIR) if dry_run else state_dir
+
+
 @dataclass
 class RunOptions:
     dry_run: bool
@@ -139,9 +150,10 @@ class RunSession:
             self._say("Aborted, nothing was done.")
             return self._finish(SessionResult("aborted"))
 
-        state, resumed = self._choose_state()
-        store.save(state, options.state_dir)
-        store.prune_other_states(options.state_dir, state.run_id)
+        state_dir = run_state_dir(options.state_dir, options.dry_run)
+        state, resumed = self._choose_state(state_dir)
+        store.save(state, state_dir)
+        store.prune_other_states(state_dir, state.run_id)
 
         log_path = setup_run_logging(options.logs_dir, state.run_id)
         self._say(f"Logging to {log_path}")
@@ -156,7 +168,7 @@ class RunSession:
 
         with self._lock:
             self._engine = RunEngine(
-                prep.run_plan, state, options.state_dir, self._connection_factory, prep.inventory,
+                prep.run_plan, state, state_dir, self._connection_factory, prep.inventory,
                 operator=self._operator,
                 dry_run=options.dry_run,
                 max_parallel_hosts=options.max_parallel_hosts,
@@ -173,7 +185,7 @@ class RunSession:
                 _log.info("operator saved run state %s", state.run_id)
                 self._say("Progress saved - start the same wave again to resume from here.")
             else:
-                store.delete_run(state.run_id, options.state_dir)
+                store.delete_run(state.run_id, state_dir)
                 _log.info("operator discarded run state %s", state.run_id)
                 self._say("Progress discarded.")
 
@@ -190,13 +202,21 @@ class RunSession:
         self._operator.event(RunFinished(result.outcome, result.run_id, result.report_path))
         return result
 
-    def _choose_state(self) -> tuple[RunState, bool]:
-        """(state, resumed)."""
+    def _choose_state(self, state_dir: str) -> tuple[RunState, bool]:
+        """(state, resumed). Only a run of this mode, from this mode's directory, and only
+        if it matches the plan; anything else is replaced by a fresh run."""
         options, prep = self._options, self._prep
-        resumable = store.find_incomplete_run(options.state_dir)
+        resumable = store.find_incomplete_run(state_dir)
         if resumable is not None:
             existing = store.load(resumable)
-            if not store.state_matches_plan(existing, prep.run_plan):
+            if existing.dry_run is not None and existing.dry_run != options.dry_run:
+                self._say(
+                    f"The incomplete run saved ({existing.run_id}) was a "
+                    f"{'dry' if existing.dry_run else 'LIVE'} run: it cannot be resumed as a "
+                    f"{'dry' if options.dry_run else 'LIVE'} run. Starting a fresh run; the old state is removed.",
+                    "warning",
+                )
+            elif not store.state_matches_plan(existing, prep.run_plan):
                 self._say(
                     f"An incomplete run ({existing.run_id}) is saved, but it does not match this plan "
                     "(another wave, or saved by an older version of the tool) - it cannot be resumed. "
@@ -206,7 +226,7 @@ class RunSession:
             elif self._operator.choose_resume(existing.run_id, existing.updated_at):
                 return existing, True
         run_id = f"{Path(prep.excel).stem}-{datetime.now():%Y%m%dT%H%M%S}"
-        return store.build_initial_state(run_id, prep.excel, HOST_SHEET_NAME, prep.run_plan), False
+        return store.build_initial_state(run_id, prep.excel, HOST_SHEET_NAME, prep.run_plan, options.dry_run), False
 
 
 def _finished_actions(state: RunState) -> tuple[tuple[int, str, int, str], ...]:

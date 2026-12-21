@@ -1136,9 +1136,9 @@
     if (!prep) return;
     const notes = [];
     for (const w of prep.warnings) notes.push(["warning", w]);
-    const r = prep.resumable;
-    if (r && r.matches) notes.push(["info", `Run ${r.run_id} of this plan stopped part-way (last saved ${fmtTime(r.updated_at)}). Starting asks whether to resume it.`]);
-    if (r && !r.matches) notes.push(["warning", `A stopped run (${r.run_id}) of another plan is saved. Starting this plan removes it.`]);
+    const r = selectedMode() === "live" ? prep.resumable : prep.resumable_dry;
+    if (r && r.matches) notes.push(["info", `${selectedMode() === "live" ? "LIVE run" : "Dry run"} ${r.run_id} of this plan stopped part-way (last saved ${fmtTime(r.updated_at)}). Starting asks whether to resume it.`]);
+    if (r && !r.matches) notes.push(["warning", `A stopped ${selectedMode() === "live" ? "LIVE" : "dry"} run (${r.run_id}) of another plan is saved. Starting this plan removes it.`]);
     const c = prep.credentials;
     if (!c.splunk_api) notes.push(["warning", "The Splunk admin login is not set (Settings): the captain, scheduling and cluster-sync checks become steps you do by hand"]);
     if (!c.streamsets_api) notes.push(["warning", "The StreamSets login is not set (Settings): the pipeline stop and start become steps you do by hand"]);

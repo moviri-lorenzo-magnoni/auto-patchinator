@@ -48,7 +48,8 @@ holds uncommitted work that is not part of the commit, run the tests on the stag
 **Running** (`app/session.py:RunSession`, the one flow both front ends use): LIVE only, the pretest (`preflight.py`:
 SSH reach of the plan's hosts and the stretched SHC, then captain/election and KV store status when Splunk API
 credentials exist; never aborts) -> `Operator.confirm_proceed` ->
-resume an incomplete run of the same plan (`store.state_matches_plan`; a mismatched one is replaced) -> only that run's
+resume an incomplete run of the same plan and mode (`store.state_matches_plan`, `RunState.dry_run`; dry runs keep
+their state in `state/dry-run/`, apart from LIVE; a mismatched one is replaced) -> only that run's
 state file is kept -> `runner/engine.py:RunEngine` -> after a stop, keep or discard the progress -> markdown report.
 
 **Engine and operators.** `RunEngine` never prints or reads input: it emits events and asks questions through an

@@ -712,9 +712,11 @@ The services both front ends call:
   the plan preview and the step track.
 - **`app/session.py`** — `RunSession.run()` is the one wave-run flow: (1) LIVE only, the
   pretest (`preflight.py`, logged to `logs/run-pretest-<timestamp>.log`); (2)
-  `Operator.confirm_proceed`; (3) if an incomplete run is saved: offered for resume when
-  it matches this plan (`store.state_matches_plan`: same steps, same actions in every
-  scope), otherwise replaced by a fresh run with a warning; (4) only that run's state
+  `Operator.confirm_proceed`; (3) if an incomplete run of the same mode is saved
+  (`run_state_dir`: `state/` for LIVE, `state/dry-run/` for dry runs): offered for resume
+  when it matches this plan (`store.state_matches_plan`: same steps, same actions in every
+  scope) and was saved in this mode (`RunState.dry_run`), otherwise replaced by a fresh run
+  with a warning; (4) only that run's state
   file is kept and the run log is opened; (5) `RunEngine.run()`; (6) after a stop,
   `Operator.save_on_quit` keeps or deletes the state; (7) the markdown report. It
   emits `RunStarted` (with whatever a resumed run had already finished) and
@@ -811,7 +813,7 @@ the most infrastructure-specific, hard-won detail in the codebase.
 ### 6.12 `state/store.py`
 
 JSON persistence of a `RunState` (see [§7](#7-data-model-reference)), one file per run
-under `state/`. `find_incomplete_run` lets the run session detect an interrupted run,
+under `state/` (LIVE runs) or `state/dry-run/` (dry runs). `find_incomplete_run` lets the run session detect an interrupted run,
 and `state_matches_plan` decides whether it can be resumed with the current plan (state
 is index-based, so resuming a run saved for another wave, or by a version that injects
 other actions, would mark the wrong actions done). `prune_other_states` deletes every
@@ -864,7 +866,7 @@ captured output stay clean plain text.
 | `CommandResult` | `executor/ssh.py` | `exit_code` + raw `output` from one executed command; `.success` is `exit_code == 0`. |
 | `ActionState` | `state/models.py` | Persisted status (`pending`/`in_progress`/`success`/`failed`/`skipped`) + output/error for one action, `updated_at` (the real time of the last change) and `history` (every failed attempt a retry or an override superseded). |
 | `StepState` | `state/models.py` | The `ActionState`s for one Excel step, keyed by scope (`__pre_group__`, hostname, or `__post_group__`). |
-| `RunState` | `state/models.py` | The whole run: `run_id`, `excel_path`, `host_source`, step order, `current_step`, and every `StepState`. |
+| `RunState` | `state/models.py` | The whole run: `run_id`, `excel_path`, `host_source`, `dry_run` (true, false, or null for files saved before 0.2), step order, `current_step`, and every `StepState`. |
 
 **Run events** (`runner/operator.py`, frozen dataclasses, each with a `type` string; the
 engine, the session, the pretest and the checks emit them, the front ends render them):
@@ -1043,7 +1045,8 @@ live one; a stop cuts the hold short.
 The terminal (`auto-patchinator run`) and the GUI (`auto-patchinator gui`, **Patch
 wave** tab) drive the very same run (`app/session.py`, see
 [§6.9](#69-app-wave-session-checks)): same pretest, same questions, same state file, same
-report. A run started in one can be resumed from the other.
+report. A run started in one can be resumed from the other (in the same mode: a dry run's
+progress is never offered to a LIVE run, and the other way round).
 
 **Before the first step** (both front ends):
 1. **LIVE only, the pretest** (`preflight.py`): SSH reach of the hosts this plan
@@ -1355,7 +1358,14 @@ kept on disk at a time**: once a run starts (whether fresh or resumed),
 `store.prune_other_states` deletes every other `run-*.json` in `state/`. Skipped actions
 count as "complete" for resume/completion purposes, same as successful ones. The terminal
 and the GUI share the same `state/` directory, so a run stopped in one can be resumed
-from the other. After a stop the operator chooses whether to keep the state file (for a
+from the other.
+
+**Dry runs keep their progress apart**, in `state/dry-run/`, and every state file records
+its mode (`"dry_run": true|false`; files saved before 0.2 have none and are read as LIVE
+files from `state/`). The two modes never see each other's file: no resume, no pruning,
+no delete. A state found in a mode's folder that records the other mode is replaced by a
+fresh run, with a warning. Without this, a LIVE run could resume a dry run's progress and
+skip every action the dry run had marked done. After a stop the operator chooses whether to keep the state file (for a
 resume) or delete it.
 
 ### Logs (`logs/run-*.log`)
