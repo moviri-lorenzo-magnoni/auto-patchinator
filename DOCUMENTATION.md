@@ -456,9 +456,9 @@ running wave first finishes the actions in flight and keeps its progress for a r
 | `--logs-dir DIR` | `logs` | |
 
 The run options (dry run or LIVE, hosts at once, team filter) are chosen on the page,
-not on the command line. So is the colour theme: **Theme** in the header cycles
-*auto* (follow the system's light or dark setting), *dark* and *light*; the choice is
-kept in that browser.
+not on the command line. So is the colour theme: **Settings > Appearance** offers
+*Auto* (follow the system's light or dark setting), *Light* and *Dark*; the choice is
+kept in that browser, not in `.env`.
 
 ---
 
@@ -797,7 +797,9 @@ host output is never interpreted as HTML. Colours are CSS variables in `app.css`
 light set on `:root`, the dark one on `:root[data-theme="dark"]`. `theme.js` is loaded
 blocking in `<head>` (the CSP forbids inline script) and sets `data-theme` before the
 first paint, from the choice saved in `localStorage` (`ap-theme`) or else the system's
-`prefers-color-scheme`; the header's **Theme** button cycles auto, dark, light. Only the
+`prefers-color-scheme`; **Settings > Appearance** sets or clears that choice. Colour is
+kept for states (green done, violet your turn, amber a warning, red failed or LIVE, blue
+a dry run or running); links, focus, selections and the Stop/Start labels are ink. Only the
 server's whitelist of static files is served (`_STATIC` in `server.py`).
 
 ### 6.11 `executor/ssh.py`
@@ -1175,7 +1177,7 @@ pushing `N` higher than 3 on a live wave.
    the error and the last output lines). When several hosts are waiting at once there is
    one card per host; answer them in any order, the other hosts keep working meanwhile.
    While a question is open the browser tab's title reads *(N) Waiting for you*.
-8. **Stop** (**Stop after the current actions**, click twice). No new action starts; the
+8. **Stop** (**Stop after the actions in flight**, click twice). No new action starts; the
    ones in flight finish; every open question is answered safely (a manual step, a
    failure or the KV store question with *stop*, so nothing is marked done or skipped
    behind your back). Then a card asks whether to **keep the progress** (start the same

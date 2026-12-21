@@ -330,7 +330,7 @@
       stop.textContent = "Stopping after the actions in flight";
     } else if (stop.disabled) {
       stop.disabled = false;
-      stop.textContent = "Stop after the current actions";
+      stop.textContent = "Stop after the actions in flight";
     }
     $("new-run").hidden = !R.finished;
 
@@ -507,7 +507,8 @@
       ));
     }
     view.replaceChildren(
-      h("h2", { text: `Step ${st.step}: ${st.verb === "stop" ? "stop" : "start"} ${shortLabel(st).toLowerCase()}` }),
+      h("h2", { text: `Step ${st.step}: ${st.verb === "stop" ? "Stop" : "Start"} ${shortLabel(st).toLowerCase()}` }),
+      st.hosts.length ? h("p", { class: "next", text: hostSummary(st), title: st.hosts.join("\n") }) : null,
       h("p", { class: "next", text: st.label }),
       st.external_dependencies.length
         ? h("p", { class: "next", text: `Waits for other teams' steps: ${st.external_dependencies.join(", ")}` })
@@ -711,7 +712,7 @@
     const status = $("resolve-status");
     $("setup-error").replaceChildren();
     if (!$("plan-select").value) { setStatus(status, "Pick or upload a plan first", "error"); return; }
-    setStatus(status, "Resolving the plan...");
+    setStatus(status, "Resolving the plan…");
     $("resolve").disabled = true;
     try {
       S.prep = await api("POST", "/api/run/prepare", { plan: $("plan-select").value, team_filter: teamFilter() });
@@ -801,7 +802,7 @@
     const live = selectedMode() === "live";
     const status = $("start-status");
     $("start").disabled = true;
-    setStatus(status, "Starting...");
+    setStatus(status, "Starting…");
     try {
       await api("POST", "/api/run/start", {
         plan: $("plan-select").value,
@@ -824,7 +825,7 @@
       setStatus($("resolve-status"), "Only .xlsx plans can be uploaded", "error");
       return;
     }
-    setStatus($("resolve-status"), `Uploading ${file.name}...`);
+    setStatus($("resolve-status"), `Uploading ${file.name}…`);
     const path = `/api/plans/${encodeURIComponent(file.name)}`;
     try {
       try {
@@ -849,7 +850,7 @@
       button.classList.add("armed");
       button.textContent = "Click again to stop";
       setTimeout(() => {
-        if (!button.disabled) { button.classList.remove("armed"); button.textContent = "Stop after the current actions"; }
+        if (!button.disabled) { button.classList.remove("armed"); button.textContent = "Stop after the actions in flight"; }
       }, 4000);
       return;
     }
@@ -876,7 +877,7 @@
 
   async function startHealthCheck() {
     const status = $("hc-status");
-    setStatus(status, "Starting...");
+    setStatus(status, "Starting…");
     try {
       await api("POST", "/api/health-check", {
         group: $("hc-group").value,
@@ -928,7 +929,7 @@
     const all = $("cc-all").checked;
     const hosts = all ? null : [...$("cc-hosts").querySelectorAll("input:checked")].map((i) => i.value);
     if (!all && !hosts.length) { setStatus(status, "Pick at least one host, or check every host", "error"); return; }
-    setStatus(status, "Starting...");
+    setStatus(status, "Starting…");
     try {
       await api("POST", "/api/connectivity", {
         identity: (document.querySelector('input[name="identity"]:checked') || {}).value || "splunk",
@@ -1127,28 +1128,16 @@
   }
 
   // -------------------------------------------------------------- theme --
-  // Cycles auto -> dark -> light; theme.js applies it and remembers it in this browser.
-  const THEME_NEXT = { auto: "dark", dark: "light", light: "auto" };
-
-  function renderThemeSwitch() {
-    const btn = $("theme-switch");
-    if (!btn || !window.apTheme) return;
-    const pref = window.apTheme.preference();
-    btn.textContent = "Theme: " + pref;
-    btn.title = pref === "auto"
-      ? "Colour theme follows the system. Click for dark"
-      : "Colour theme: " + pref + ". Click for " + THEME_NEXT[pref];
-  }
-
+  // Settings > Appearance: auto, light or dark. theme.js applies it and keeps it in this browser.
   function wireTheme() {
-    const btn = $("theme-switch");
-    if (!btn) return;
-    if (!window.apTheme) { btn.hidden = true; return; }
-    btn.addEventListener("click", () => {
-      window.apTheme.set(THEME_NEXT[window.apTheme.preference()] || "auto");
-      renderThemeSwitch();
-    });
-    renderThemeSwitch();
+    const box = $("theme-choice");
+    if (!box) return;
+    if (!window.apTheme) { box.closest(".appearance").hidden = true; return; }
+    const pref = window.apTheme.preference();
+    for (const radio of box.querySelectorAll('input[name="theme"]')) {
+      radio.checked = radio.value === pref;
+      radio.addEventListener("change", () => { if (radio.checked) window.apTheme.set(radio.value); });
+    }
   }
 
   async function init() {

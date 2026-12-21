@@ -19,7 +19,6 @@
     <button role="tab" id="tab-connectivity" aria-controls="panel-connectivity" aria-selected="false" tabindex="-1">Connectivity</button>
     <button role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
   </nav>
-  <button type="button" class="theme-switch" id="theme-switch" title="Colour theme: auto follows the system">Theme: auto</button>
   <div class="mode-lamp" id="mode-lamp" aria-live="polite">Dry run</div>
 </header>
 
@@ -44,7 +43,7 @@
 
         <fieldset class="field">
           <legend>Mode</legend>
-          <div class="segmented">
+          <div class="segmented mode">
             <label><input type="radio" name="mode" value="dry" checked><span>Dry run<small>simulated, nothing touches a host</small></span></label>
             <label class="live"><input type="radio" name="mode" value="live"><span>LIVE<small>runs on the production nodes</small></span></label>
           </div>
@@ -92,7 +91,7 @@
           <p class="lede" id="run-sub"></p>
         </div>
         <div class="row">
-          <button class="button danger" id="stop">Stop after the current actions</button>
+          <button class="button danger" id="stop">Stop after the actions in flight</button>
           <button class="button secondary" id="new-run" hidden>Set up another run</button>
         </div>
       </div>
@@ -187,6 +186,19 @@
         <span class="inline-status" id="settings-status" role="status"></span>
       </div>
     </form>
+
+    <div class="appearance">
+      <h2>Appearance</h2>
+      <fieldset class="field">
+        <legend>Theme</legend>
+        <div class="segmented" id="theme-choice">
+          <label><input type="radio" name="theme" value="auto"><span>Auto</span></label>
+          <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        </div>
+        <p class="help">Auto follows the system's light or dark setting. Kept in this browser, not in <code>.env</code>.</p>
+      </fieldset>
+    </div>
   </section>
 </main>
 
