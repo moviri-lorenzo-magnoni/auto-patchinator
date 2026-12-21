@@ -1176,13 +1176,13 @@ pushing `N` higher than 3 on a live wave.
    each action's state and time (and the captain transfer/revert's progress lines); a
    line joins a lane's dots because its actions run one after the other. An action done
    by hand shows a hand instead of a dot. **View: Branches** (top right of the step,
-   remembered in the browser) draws the same step like a git history instead: one line
-   from *Start of step N* through the actions before the hosts splits into a separate
-   branch per host, each with its own curve out and back in and a label with the host's
-   name; the branches join again for the actions after the hosts and *End of step N*
-   (green when the step is done). A branch's line takes its host's state (grey not
-   started, blue running, green done, red failed, violet waiting for you); many hosts
-   scroll sideways. Colours: green done, blue running, violet
+   remembered in the browser) draws the same step like a git history instead, left to
+   right: a trunk from *Start* through the actions before the hosts, at the vertical
+   centre, fans out into a separate branch per host (a line of its actions as dots, the
+   host's name on it) and fans back in for the actions after the hosts and *End* (green
+   when the step is done). A branch's line takes its host's state (grey not started,
+   blue running, green done, red failed, violet waiting for you); a long step scrolls
+   sideways. Progress lines and errors are in the detail panel there. Colours: green done, blue running, violet
    waiting for you (a question, or an action done by hand), red failed, amber only for
    warnings. The log underneath has every message.
    **Click an action** (or Enter on it) for its detail panel on the right: its status,

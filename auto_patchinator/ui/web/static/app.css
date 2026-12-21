@@ -419,39 +419,34 @@ input:focus, select:focus { border-color: var(--ink); }
 .view-switch { display: flex; justify-content: flex-end; align-items: center; gap: var(--s2); margin-bottom: var(--s3); font-size: 13px; color: var(--ink-2); }
 .segmented.small span { padding: 4px var(--s3); font-size: 13px; }
 
-/* Branches: the step drawn like a git history, on the page itself as the rail is. Every
-   line runs at 15-17 px from a column's left edge, the middle of a row's glyph column
-   (8 px padding + 8 px). The lines sit above the row backgrounds, so a hovered or
-   selected row never cuts them, and below the glyphs; hollow glyphs are filled with the
-   page colour so the line does not show through. Each host is its own branch: its own
-   curve out of the trunk and back (SVG, drawn by drawLinks), a label like a git ref, and
-   a line in its host's state. The trunk stays neutral. */
-.graph { --branch-gap: var(--s6); margin-top: var(--s4); }
-.graph .trunk, .graph .branch { position: relative; }
-.graph .trunk::before, .graph .branch::before {
+/* Branches: the step drawn like a git history, left to right, on the page itself as the
+   rail is. Every row (the trunk before the hosts, a branch per host, the trunk after
+   them) is a line with its actions as dots on it: each action is a 104 px column, its
+   dot centred 14 px from the top (8 px padding + 6 px), its name and time below. The
+   line sits above the row backgrounds and below the dots; hollow dots are filled with
+   the page colour so the line does not show through. The trunk sits at the vertical
+   centre of the branches (drawLinks sets its top margin), and SVG curves fan out from
+   it to every branch and back. A branch's line, curves and label take its host's
+   state; the trunk stays neutral. Many actions or hosts: the graph scrolls sideways. */
+.graph-scroll { overflow-x: auto; margin-top: var(--s4); padding-bottom: var(--s2); }
+.graph { position: relative; display: flex; align-items: flex-start; width: max-content; }
+.graph .row { position: relative; display: flex; align-items: flex-start; flex: none; }
+.graph .row::before {
   content: "";
   position: absolute; z-index: 1;
-  left: 15px; width: 2px;
+  top: 13px; height: 2px; left: 0; right: 0;
   background: var(--rule);
 }
-.graph .trunk.pre { padding-bottom: var(--s2); }
-.graph .trunk.pre::before { top: 14px; bottom: 0; }      /* from the start lamp down */
-.graph .trunk.post { padding-top: var(--s2); }
-.graph .trunk.post::before { top: 0; bottom: 14px; }     /* down to the end lamp */
-.graph .trunk .acts, .graph .node { max-width: 480px; }
-.graph .fan { position: relative; overflow-x: auto; }   /* many hosts: the branches scroll, the trunk stays */
-.graph .links { display: block; overflow: visible; }
+.graph .trunk.pre::before { left: 52px; }    /* from the start lamp */
+.graph .trunk.post::before { right: 52px; }  /* to the end lamp */
+.graph .acts { display: flex; align-items: flex-start; }
+.graph .links { display: block; flex: none; overflow: visible; }
 .graph .curve { fill: none; stroke: var(--rule); stroke-width: 2; }
-.graph .branches {
-  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr);
-  column-gap: var(--branch-gap);
-}
-.graph .branch { min-width: 0; padding: var(--s2) 0 var(--s3); }
-.graph .branch::before { top: 0; bottom: 0; }
+.graph .branches { display: flex; flex-direction: column; gap: var(--s4); flex: none; }
 .graph .branch h3 {
-  width: fit-content; max-width: calc(100% - 32px);
-  margin: 0 0 var(--s2) 32px; padding: 2px var(--s2);
-  font-size: 14px; overflow-wrap: anywhere;
+  position: relative; z-index: 1; flex: none;
+  margin: 2px var(--s2) 0; padding: 1px var(--s2);
+  font-size: 13px; line-height: 20px; white-space: nowrap;
   background: var(--panel);
   border: 1px solid var(--hairline); border-radius: 4px;
 }
@@ -468,9 +463,20 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph .branch[data-state="done"] h3 { border-color: var(--go); }
 .graph .branch[data-state="failed"] h3 { border-color: var(--stop); }
 .graph .branch[data-state="waiting"] h3 { border-color: var(--hand); }
-.graph .act { margin: 0; }
-.graph .act:not(:last-child)::before { content: none; }  /* the branch draws one line */
-.graph .act:focus-visible { outline-offset: -2px; }        /* the scrolling branches clip outside */
+/* an action: a column with the dot on the line, the name and the time below */
+.graph .act, .graph .node {
+  display: flex; flex-direction: column; align-items: center; gap: var(--s1);
+  flex: none; width: 104px;
+  margin: 0; padding: var(--s2) var(--s1) 6px;
+  text-align: center; font-size: 12px; line-height: 1.3;
+}
+.graph .act::before { content: none; }       /* the row draws one line */
+.graph .act .glyph { margin: 0; flex: none; }
+.graph .act .glyph.hand { margin: -2px 0; }  /* 16 px: centred on the same 14 px */
+.graph .act .name { overflow-wrap: anywhere; }
+.graph .act .meta { font-size: 11px; white-space: normal; }
+.graph .act .progress, .graph .act .err { display: none; }  /* in the detail panel */
+.graph .act:focus-visible { outline-offset: -2px; }         /* the scrolling graph clips outside */
 .graph .act[aria-current="true"] { background: var(--panel); }
 .graph .act[data-status="pending"] .glyph,
 .graph .act[data-status="skipped"] .glyph,
@@ -479,17 +485,17 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph .act[aria-current="true"][data-status="skipped"] .glyph,
 .graph .act[aria-current="true"] .glyph.hand { background: var(--panel); }
 /* The start and the end of the step: lamps like the rail's stations. */
-.graph .node { display: grid; grid-template-columns: 16px 1fr; gap: var(--s2); align-items: start; padding: 4px var(--s2); }
+.graph .node { padding-top: 6px; }
 .graph .node .glyph {
-  position: relative; z-index: 1;
-  width: 16px; height: 16px; margin-top: 2px;
+  position: relative; z-index: 1; flex: none;
+  width: 16px; height: 16px;
   border-radius: 50%;
   border: 2px solid var(--ink-2);
   background: var(--enamel);
 }
 .graph .node[data-state="started"] .glyph { background: var(--ink-2); }
 .graph .node[data-state="done"] .glyph { background: var(--go); border-color: var(--go); }
-.graph .node .name { font: 500 14px var(--font-sign); color: var(--ink-2); line-height: 20px; }
+.graph .node .name { font: 500 13px var(--font-sign); color: var(--ink-2); }
 
 /* --------------------------------------------------------------- questions -- */
 

@@ -24,8 +24,8 @@
   detail panel on the right: timing (or "to be done" with its planned commands), attempts, and each
   command it sent with host, time, exit code and output, from the new `CommandRun` events.
   A **Branches** view (switch above the step, remembered in the browser) draws a step like a git
-  history: a start node, a separate branch per host (its own curve out and back, a host label,
-  its line in the host's state), joined again for the actions after the hosts.
+  history, left to right: a trunk at the centre fans out into a separate branch per host (a line of
+  dots with a host label, in the host's state) and back in for the actions after the hosts.
 - A dry run shows every command a live run would send: the captain transfer, the captain revert,
   the SHC sync check, the scheduling wait and the StreamSets actions now send their commands to a
   `DryRunConnection` instead of returning at once, and only skip the waits and the checks. A dry
