@@ -26,8 +26,11 @@
   A **Branches** view (switch above the step, remembered in the browser) draws a step like a git
   history, left to right: a trunk at the centre fans out into a separate branch per host (a line of
   dots with a host label, in the host's state) and back in for the actions after the hosts; the
-  step track lies flat across the top there, the lines fill in with each action's state as the step
-  goes, and a running or waiting action (and its step's lamp) blinks.
+  lines fill in with each action's state as the step goes, and a running or waiting action (and its
+  step's lamp) blinks.
+  The step track runs across the top of the run page (both views), so the step below gets the full
+  width. Once Proceed is answered, the pretest folds into one line with its counts and a lamp in its
+  worst result's colour; a click opens it again.
 - The end-of-wave captain revert is five separate actions (`captain_revert_actions`): election back
   on the other members, a 90 s settle (a plain wait), election back on the temporary captain, the
   bootstrap, and the poll that confirms a dynamic captain. Each has its own state, retry, skip and

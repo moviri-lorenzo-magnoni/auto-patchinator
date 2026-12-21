@@ -230,6 +230,7 @@
       case "question_answered": {
         const q = R.questions.get(e.id);
         R.questions.delete(e.id);
+        if (q && q.kind === "proceed") R.pretest.answered = true; // the pretest folds away
         if (q) setWaiting(R, q, false);
         if (e.auto) R.log.push({ ts: e.ts, level: "warning", text: `Answered "${e.answer.replace("_", " ")}" automatically after the stop` });
         break;
@@ -391,9 +392,7 @@
 
     renderOutcome(R);
     renderQuestions(R);
-    $("pretest").replaceChildren(
-      R.pretest.items.length ? h("div", null, h("h2", { text: "Pretest" }), checksDom(R.pretest.items)) : ""
-    );
+    fill($("pretest"), pretestDom(R));
     renderRail(R);
     renderStepView(R);
     renderLog(R);
@@ -452,7 +451,7 @@
       if (q.output_tail && q.output_tail.length) body.push(h("pre", { text: q.output_tail.join("\n") }));
     } else if (q.kind === "proceed") {
       title = "Proceed with this plan?";
-      body.push(h("p", { text: q.pretest_ok === false ? "One or more pretest checks need attention: review them below before you proceed." : "The pretest found nothing to worry about" }));
+      body.push(h("p", { text: q.pretest_ok === false ? "One or more pretest checks need attention: review them above before you proceed." : "The pretest found nothing to worry about" }));
     } else if (q.kind === "resume") {
       title = "Resume the unfinished run?";
       body.push(h("p", { text: `Run ${q.run_id} of this plan stopped part-way (last saved ${fmtTime(q.updated_at)}). Resuming skips what it already finished.` }));
@@ -504,8 +503,6 @@
   function renderRail(R) {
     const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("#rail li");
     const focusedStep = focused ? focused.dataset.step : null;
-    const flat = S.layout === "branches"; // the steps run across the top: the graph gets the width
-    $("rail").closest(".run-body").classList.toggle("flat", flat);
     const done = R.steps.filter((st) => stepState(R, st) === "done").length;
     $("rail-count").textContent = `${done} of ${R.steps.length} steps done`;
     $("follow").hidden = R.follow;
@@ -530,9 +527,9 @@
       const again = $("rail").querySelector(`li[data-step="${focusedStep}"]`);
       if (again) again.focus();
     }
-    // Lying flat, the track scrolls sideways: bring the step on view into sight once,
-    // when it changes (scrolling only the track, never the page).
-    if (flat && S.railShown !== R.view) {
+    // The track runs across the top and scrolls sideways: bring the step on view into
+    // sight once, when it changes (scrolling only the track, never the page).
+    if (S.railShown !== R.view) {
       S.railShown = R.view;
       const nav = $("rail").closest(".rail");
       const cur = $("rail").querySelector('li[aria-current="step"]');
@@ -933,6 +930,28 @@
     }
     renderedLog = R.log.length;
     if (nearBottom) list.scrollTop = list.scrollHeight;
+  }
+
+  // The pretest: open while it runs and until you answer Proceed, then folded into one
+  // line with its counts (its lamp red if a check failed, amber for a warning); a click
+  // opens it again. Only a click on its title changes that, so a redraw never does.
+  function pretestDom(R) {
+    const items = R.pretest.items;
+    if (!items.length) return null;
+    const lines = items.filter((it) => it.type === "check_line");
+    const count = (status) => lines.filter((l) => l.status === status).length;
+    const warn = count("WARN") + items.filter((it) => it.type === "message" && it.level === "warning").length;
+    const fail = count("FAIL"), skip = count("SKIP");
+    const parts = [`${count("OK")} OK`];
+    if (fail) parts.push(`${fail} failed`);
+    if (warn) parts.push(warn === 1 ? "1 warning" : `${warn} warnings`);
+    if (skip) parts.push(`${skip} skipped`);
+    const open = R.pretest.userOpen ?? !R.pretest.answered;
+    const box = h("details", { class: `pretest${fail ? " has-fail" : warn ? " has-warn" : ""}`, open: open || null },
+      h("summary", { onclick: () => { R.pretest.userOpen = !box.open; } }, `Pretest: ${parts.join(", ")}`),
+      checksDom(items),
+    );
+    return box;
   }
 
   // ---- check results (pretest, health check, connectivity)

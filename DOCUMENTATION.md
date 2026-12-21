@@ -1177,10 +1177,15 @@ pushing `N` higher than 3 on a live wave.
    cannot start).
 5. **Start.** A **dry run** starts at once: clicking the button was the confirmation.
    A **LIVE** run needs `LIVE` typed in the box before **Start LIVE run** is enabled,
-   and the PAS login saved. The pretest runs first and its results appear on the page;
-   then a **Proceed with this plan?** card asks you to proceed or abort. If an
+   and the PAS login saved. The pretest runs first and its results fill in at the top of
+   the page, a table per group of checks (connectivity as splunk, as root, the rest of the
+   stretched cluster, the Splunk API checks); then a **Proceed with this plan?** card asks
+   you to proceed or abort. Once answered, the pretest folds into one line with its counts
+   ("Pretest: 23 OK, 1 failed", its lamp red if a check failed, amber for a warning); click
+   it to open the tables again. If an
    unfinished run of the plan is saved, a card asks whether to resume it or start fresh.
-6. **Follow it.** The step track on the left shows every step and its state; click one
+6. **Follow it.** The step track across the top shows every step and its state (it
+   scrolls sideways to the step on view); click one
    to look at it, **Follow the current step** to come back. The step view shows a lane
    for the group actions before, one per host, and one for the group actions after, with
    each action's state and time (and the captain transfer/revert's progress lines); a
@@ -1195,8 +1200,7 @@ pushing `N` higher than 3 on a live wave.
    as the step goes: the way into an action takes its state once it is reached, the way
    out turns green once it is done. A running or waiting action blinks, and so does the
    lamp of the step in progress; a long step scrolls
-   sideways. Progress lines and errors are in the detail panel there, and the step track
-   lies flat across the top so the graph gets the full width. Colours: green done, blue running, violet
+   sideways. Progress lines and errors are in the detail panel there. Colours: green done, blue running, violet
    waiting for you (a question, or an action done by hand), red failed, amber only for
    warnings. The log underneath has every message.
    **Click an action** (or Enter on it) for its detail panel on the right: its status,

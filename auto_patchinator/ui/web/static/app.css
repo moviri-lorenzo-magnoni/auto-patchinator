@@ -319,8 +319,8 @@ input:focus, select:focus { border-color: var(--ink); }
 .station-label { color: var(--ink); }
 .station-hosts { display: block; color: var(--ink-2); font-size: 13px; padding-left: 56px; }
 
-/* Branches view: the track lies flat across the top (lamps on a horizontal line, the
-   step's words below), so the graph below it gets the full width. */
+/* The run's step track lies flat across the top (lamps on a horizontal line, the step's
+   words below), so the boxes or the graph below it get the full width. */
 .run-body.flat { grid-template-columns: 1fr; gap: var(--s4); }
 .run-body.flat .rail { position: static; max-height: none; overflow-x: auto; overflow-y: hidden; padding: 0 0 var(--s2); }
 .run-body.flat .track { display: flex; width: max-content; }
@@ -529,6 +529,23 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph .node[data-state="started"] .glyph { background: var(--ink-2); }
 .graph .node[data-state="done"] .glyph { background: var(--go); border-color: var(--go); }
 .graph .node .name { font: 500 13px var(--font-sign); color: var(--ink-2); }
+
+/* The pretest, folded to one line once Proceed is answered: a lamp in its worst
+   result's colour, the counts, and a quiet show/hide. */
+.pretest { margin-top: var(--s5); }
+.pretest > summary {
+  display: flex; align-items: center; gap: var(--s2);
+  width: fit-content;
+  font: 500 17px var(--font-sign);
+  cursor: pointer; list-style: none;
+}
+.pretest > summary::-webkit-details-marker { display: none; }
+.pretest > summary::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--go); }
+.pretest.has-warn > summary::before { background: var(--wait); }
+.pretest.has-fail > summary::before { background: var(--stop); }
+.pretest > summary::after { content: "Show the checks"; font: 400 13px var(--font-text); color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.pretest[open] > summary::after { content: "Hide"; }
+.pretest > summary:hover::after { color: var(--ink); }
 
 /* --------------------------------------------------------------- questions -- */
 
