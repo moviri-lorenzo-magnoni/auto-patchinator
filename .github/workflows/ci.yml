@@ -30,3 +30,6 @@ jobs:
             --excel ci_fixture.xlsx \
             --inventory inventory/hosts.yaml \
             --dry-run
+
+      - name: GUI smoke test (a dry run of the CI fixture through the web API)
+        run: python -m pytest tests/test_web_gui.py -k dry_run -q
