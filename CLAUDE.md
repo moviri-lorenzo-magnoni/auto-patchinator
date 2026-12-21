@@ -109,7 +109,8 @@ One persistent PTY shell per (host, identity), not `exec_command`: `sudo su -` a
 encodes the identity in the username (`<user>@pas.prd.spk[.root]@<host>`, optional `#PORT`), then `su`s with the same
 password. Completion and exit codes use a `PS1` marker plus an `AP_EXIT_CODE` echo. `connect()` retries transient
 handshake errors 5 times with exponential backoff and jitter; authentication and host-key errors fail at once.
-`DryRunConnection` serves `--dry-run`. Every run logs at DEBUG to `logs/run-<id>.log` (one file at a time, the newest
+`DryRunConnection` serves `--dry-run`: in a dry run the engine ignores the factory it is given and sends every
+command there, so a dry run never reaches a node and still reports (`CommandRun`) every command a live run would send. Every run logs at DEBUG to `logs/run-<id>.log` (one file at a time, the newest
 3 kept), passwords redacted on both the send and the read side.
 
 ## Invariants and cautions

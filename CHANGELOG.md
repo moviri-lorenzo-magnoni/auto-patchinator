@@ -23,6 +23,13 @@
   Actions done by hand show a hand icon (lanes, plan preview, question card). Every action opens a
   detail panel on the right: timing (or "to be done" with its planned commands), attempts, and each
   command it sent with host, time, exit code and output, from the new `CommandRun` events.
+  A **Branches** view (switch above the step, remembered in the browser) draws a step like a git
+  history: a start node, one branch per host, joined again for the actions after the hosts.
+- A dry run shows every command a live run would send: the captain transfer, the captain revert,
+  the SHC sync check, the scheduling wait and the StreamSets actions now send their commands to a
+  `DryRunConnection` instead of returning at once, and only skip the waits and the checks. A dry
+  run never uses the caller's connection factory. Fixed: the captain revert's commands on the
+  other members were missing from the detail panel (their threads lacked the action context).
 - The test environment is gone: `inventory/hosts.yaml` lists production only, `--environment` is
   removed, and an inventory that still has an `environments:` block or a host `environment:` key is
   refused instead of silently mixing test hosts into production.

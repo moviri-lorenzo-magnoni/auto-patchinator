@@ -105,7 +105,16 @@
           </div>
           <ol class="track" id="rail"></ol>
         </nav>
-        <section class="step-view" id="step-view" aria-live="polite"></section>
+        <div class="step-col">
+          <div class="view-switch" role="group" aria-labelledby="run-view-label">
+            <span id="run-view-label">View</span>
+            <div class="segmented small">
+              <label><input type="radio" name="run-view" value="boxes"><span>Boxes</span></label>
+              <label><input type="radio" name="run-view" value="branches"><span>Branches</span></label>
+            </div>
+          </div>
+          <section class="step-view" id="step-view" aria-live="polite"></section>
+        </div>
       </div>
       <div id="questions" class="questions" aria-live="assertive" tabindex="-1"></div>
       <details class="log" open>

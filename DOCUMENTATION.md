@@ -1022,7 +1022,15 @@ the run pauses only where an operator is genuinely needed:
 
 The task-by-task mode, the manual guide, back/jump navigation, the per-step mode
 question and the `--full-auto-mode`/`--verbose` flags are gone (`CHANGELOG.md`, 0.2.0).
-A dry run goes through exactly the same flow with every action simulated.
+A dry run goes through exactly the same flow with every action simulated. The engine
+then ignores the connection factory it is given and sends every command to a
+`DryRunConnection` (nothing reaches a node, whoever the caller is), so each action still
+sends, and reports, exactly the commands a live run would: the captain transfer its
+`-mode captain` on the new captain, `-mode member` on every other member and one status
+read; the revert its `-election true` on every member, the bootstrap and one status read;
+the sync check and the scheduling wait one read; a StreamSets action its call and one
+status read. Only the waits and the checks of the answers are skipped (no polling, no
+90 s settle).
 
 The terminal (`auto-patchinator run`) and the GUI (`auto-patchinator gui`, **Patch
 wave** tab) drive the very same run (`app/session.py`, see
@@ -1167,7 +1175,11 @@ pushing `N` higher than 3 on a live wave.
    for the group actions before, one per host, and one for the group actions after, with
    each action's state and time (and the captain transfer/revert's progress lines); a
    line joins a lane's dots because its actions run one after the other. An action done
-   by hand shows a hand instead of a dot. Colours: green done, blue running, violet
+   by hand shows a hand instead of a dot. **View: Branches** (top right of the step,
+   remembered in the browser) draws the same step like a git history instead: one line
+   from *Start of step N* through the actions before the hosts forks into a branch per
+   host and joins again for the actions after the hosts and *End of step N* (green when
+   the step is done); many hosts scroll sideways. Colours: green done, blue running, violet
    waiting for you (a question, or an action done by hand), red failed, amber only for
    warnings. The log underneath has every message.
    **Click an action** (or Enter on it) for its detail panel on the right: its status,

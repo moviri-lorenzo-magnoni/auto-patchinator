@@ -120,7 +120,13 @@
     checks: { "health-check": freshChecks(), connectivity: freshChecks() },
     connection: "ok",
     drawer: { key: null, sig: "", open: new Map() }, // the action shown in the detail panel
+    layout: savedLayout(), // the step as boxes (one per host) or branches (a graph)
   };
+
+  // Kept in this browser like the theme; a browser that refuses storage gets the boxes.
+  function savedLayout() {
+    try { return localStorage.getItem("ap-run-view") === "branches" ? "branches" : "boxes"; } catch { return "boxes"; }
+  }
 
   const busy = () => !!(S.activity && S.activity.status === "running");
   const runActive = () => busy() && S.activity.kind === "run";
@@ -547,15 +553,12 @@
       view.replaceChildren(h("p", { class: "lede", text: waitingText }));
       return;
     }
-    const lanes = [];
-    const order = [...st.lanes.keys()].sort((a, b) => laneRank(a) - laneRank(b));
-    for (const scope of order) {
-      const keys = st.lanes.get(scope);
-      lanes.push(h("section", { class: `lane${isGroup(scope) ? " group" : ""}` },
-        h("h3", { text: isGroup(scope) ? GROUP_SCOPES[scope] : scope }),
-        h("ol", { class: "acts" }, keys.map((k) => actionRow(R.actions.get(k)))),
-      ));
-    }
+    const boxes = () => h("div", { class: "lanes" },
+      [...st.lanes.keys()].sort((a, b) => laneRank(a) - laneRank(b)).map((scope) =>
+        h("section", { class: `lane${isGroup(scope) ? " group" : ""}` },
+          h("h3", { text: isGroup(scope) ? GROUP_SCOPES[scope] : scope }),
+          h("ol", { class: "acts" }, st.lanes.get(scope).map((k) => actionRow(R.actions.get(k)))),
+        )));
     fill(view,
       h("h2", { text: `Step ${st.step}: ${st.verb === "stop" ? "Stop" : "Start"} ${shortLabel(st).toLowerCase()}` }),
       st.hosts.length ? h("p", { class: "next", text: hostSummary(st), title: st.hosts.join("\n") }) : null,
@@ -568,7 +571,7 @@
         ? h("button", { type: "button", class: "jump", onclick: jumpToQuestions },
             R.questions.size === 1 ? "A question is waiting for you below" : `${R.questions.size} questions are waiting for you below`)
         : null,
-      h("div", { class: "lanes" }, lanes),
+      S.layout === "branches" ? graphView(R, st) : boxes(),
     );
     if (focusedKey) {
       const again = view.querySelector(`li.act[data-key="${CSS.escape(focusedKey)}"]`);
@@ -582,6 +585,45 @@
     box.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
     const first = box.querySelector(".question button:not([disabled])");
     (first || box).focus({ preventScroll: true });
+  }
+
+  // Branches: the step drawn like a git history. One line from the start (the actions
+  // before the hosts) forks into a branch per host; the branches join again for the
+  // actions after the hosts and the end of the step. The lines are drawn by CSS.
+  function graphView(R, st) {
+    const list = (scope) => {
+      const keys = st.lanes.get(scope) || [];
+      return keys.length ? h("ol", { class: "acts" }, keys.map((k) => actionRow(R.actions.get(k)))) : null;
+    };
+    const hosts = [...st.lanes.keys()].filter((scope) => !isGroup(scope));
+    const state = stepState(R, st);
+    const forked = hosts.length > 1;
+    return h("div", { class: "graph" },
+      h("div", { class: "trunk pre" },
+        graphNode(`Start of step ${st.step}`, state === "pending" ? "pending" : "started"),
+        list("__pre_group__"),
+      ),
+      hosts.length
+        ? h("div", { class: "branches" }, hosts.map((host, i) =>
+            h("section", { class: "branch", "aria-label": `Branch of ${host}` },
+              forked && i > 0 ? h("span", { class: "fork", "aria-hidden": "true" }) : null,
+              h("h3", { text: host }),
+              list(host),
+              forked && i > 0 ? h("span", { class: "merge", "aria-hidden": "true" }) : null,
+            )))
+        : null,
+      h("div", { class: "trunk post" },
+        list("__post_group__"),
+        graphNode(`End of step ${st.step}`, state === "done" ? "done" : "pending"),
+      ),
+    );
+  }
+
+  function graphNode(text, state) {
+    return h("div", { class: "node", dataset: { state } },
+      h("span", { class: "glyph", "aria-hidden": "true" }),
+      h("span", { class: "name", text }),
+    );
   }
 
   const laneRank = (scope) => (scope === "__pre_group__" ? 0 : scope === "__post_group__" ? 2 : 1);
@@ -1356,8 +1398,21 @@
     }
   }
 
+  function wireRunView() {
+    for (const radio of document.querySelectorAll('input[name="run-view"]')) {
+      radio.checked = radio.value === S.layout;
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        S.layout = radio.value;
+        try { localStorage.setItem("ap-run-view", S.layout); } catch { /* kept for this page only */ }
+        render();
+      });
+    }
+  }
+
   async function init() {
     wireTheme();
+    wireRunView();
     wire();
     try {
       S.status = await api("GET", "/api/status");

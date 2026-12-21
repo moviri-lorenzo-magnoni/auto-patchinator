@@ -120,3 +120,103 @@ def test_a_secret_is_masked_in_the_reported_output(tmp_path, inventory):
         _COMMAND_CONTEXT.reset(token)
     assert [e.state for e in events] == ["running", "done"]
     assert events[1].output == "echoed ********" and "s3cret" not in events[1].command
+
+
+# ---------------------------------------------------------------------------
+# Dry runs: every command a live run would send is shown, none reaches a node
+# ---------------------------------------------------------------------------
+
+def _exploding_factory(**kw):
+    raise AssertionError("a dry run must never use the caller's connection factory")
+
+
+def _dry_engine(inventory, operator, **kw):
+    engine = RunEngine([], store.build_initial_state("t", "p.xlsx", "s", []), "unused", _exploding_factory,
+                       inventory, operator=operator, dry_run=True,
+                       splunk_api_credentials=SplunkApiCredentials(username="admin", password="hunter2"), **kw)
+    engine._save = lambda: None
+    return engine
+
+
+def _done(operator, action_name):
+    return [c for c in _commands(operator) if c.state == "done" and c.action == action_name]
+
+
+def _assert_no_secret(operator):
+    for c in _commands(operator):
+        assert "hunter2" not in c.command and "hunter2" not in c.output
+
+
+def test_a_dry_run_captain_transfer_shows_every_command(inventory):
+    operator = FakeOperator()
+    engine = _dry_engine(inventory, operator, max_parallel_hosts=3)
+    action = _transfer_action()
+    state = ActionState(name=action.name)
+    assert engine._attempt_with_retry("__pre_group__", 0, action, state) == "continue"
+
+    done = _done(operator, action.name)
+    on_captain = [c.command for c in done if c.host == CAPTAIN]
+    assert len(on_captain) == 2
+    assert "-mode captain" in on_captain[0] and "show shcluster-status --verbose" in on_captain[1]
+    for member in OTHER_MEMBERS:
+        (command,) = [c.command for c in done if c.host == member]
+        assert f"-mode member -captain_uri https://{CAPTAIN}.sky.local:8089" in command
+    assert all(c.output.startswith("[dry-run]") and c.exit_code == 0 for c in done)
+    assert state.status == ActionStatus.SUCCESS and "dry-run" in state.output
+    _assert_no_secret(operator)
+
+
+def test_a_dry_run_captain_revert_shows_every_command_and_skips_the_settle(inventory, monkeypatch):
+    from tests.test_engine_captain import _revert_action
+
+    slept = []
+    monkeypatch.setattr("auto_patchinator.runner.engine.time.sleep", slept.append)
+    operator = FakeOperator()
+    engine = _dry_engine(inventory, operator, max_parallel_hosts=3)
+    action = _revert_action(settle=90)
+    state = ActionState(name=action.name)
+    assert engine._attempt_with_retry("__post_group__", 0, action, state) == "continue"
+
+    done = _done(operator, action.name)
+    for member in OTHER_MEMBERS:  # from pool threads, still reported for the action
+        (command,) = [c.command for c in done if c.host == member]
+        assert f"-election true -mgmt_uri https://{member}.sky.local:8089" in command
+    on_captain = [c.command for c in done if c.host == CAPTAIN]
+    assert [("-election true" in c, "bootstrap shcluster-captain" in c, "show shcluster-status" in c)
+            for c in on_captain] == [(True, False, False), (False, True, False), (False, False, True)]
+    assert slept == []
+    assert state.status == ActionStatus.SUCCESS and "dry-run" in state.output
+    _assert_no_secret(operator)
+
+
+def test_a_dry_run_sync_check_shows_the_read_on_the_first_member(inventory):
+    from tests.test_engine_sync_check import _action
+
+    operator = FakeOperator()
+    action = _action()
+    state = ActionState(name=action.name)
+    assert _dry_engine(inventory, operator)._attempt_with_retry("__post_group__", 0, action, state) == "continue"
+
+    (only,) = _done(operator, action.name)
+    assert only.host == CAPTAIN and "show shcluster-status --verbose" in only.command
+    assert state.status == ActionStatus.SUCCESS
+    _assert_no_secret(operator)
+
+
+def test_a_dry_run_streamsets_action_shows_the_call_and_one_status_read(inventory):
+    from auto_patchinator.executor.credentials import StreamSetsApiCredentials
+    from tests.test_engine_streamsets_pipeline import PIPELINE_ID, _action
+
+    operator = FakeOperator()
+    engine = RunEngine([], store.build_initial_state("t", "p.xlsx", "s", []), "unused", _exploding_factory,
+                       inventory, operator=operator, dry_run=True,
+                       streamsets_api_credentials=StreamSetsApiCredentials(username="admin", password="hunter2"))
+    engine._save = lambda: None
+    action = _action()
+    state = ActionState(name=action.name)
+    assert engine._attempt_with_retry("fw01", 0, action, state) == "continue"
+
+    trigger, status = (c.command for c in _done(operator, action.name))
+    assert f"{PIPELINE_ID}/stop" in trigger and f"{PIPELINE_ID}/status" in status
+    assert state.status == ActionStatus.SUCCESS and "dry-run" in state.output
+    _assert_no_secret(operator)

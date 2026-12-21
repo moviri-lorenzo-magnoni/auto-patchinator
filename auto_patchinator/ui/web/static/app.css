@@ -414,6 +414,72 @@ input:focus, select:focus { border-color: var(--ink); }
 .act .progress .bad { color: var(--stop); }
 .act .err { grid-column: 2 / -1; color: var(--stop); font-size: 13px; }
 
+/* The view switch above the step: boxes (one card per host) or branches (a graph). */
+.step-col { min-width: 0; }
+.view-switch { display: flex; justify-content: flex-end; align-items: center; gap: var(--s2); margin-bottom: var(--s3); font-size: 13px; color: var(--ink-2); }
+.segmented.small span { padding: 4px var(--s3); font-size: 13px; }
+
+/* Branches: the step drawn like a git history, on the page itself as the rail is. Every
+   line runs at 15-17 px, the middle of the glyph column of a row (8 px padding + 8 px).
+   The lines sit above the row backgrounds, so a hovered or selected row never cuts
+   them, and below the glyphs; hollow glyphs are filled with the page colour so the line
+   does not show through. Each branch after the first draws its own fork and merge: a
+   2 px corner from the line on its left (one column and one gap back) to its own. */
+.graph { --branch-gap: var(--s4); margin-top: var(--s4); }
+.graph .trunk, .graph .branch { position: relative; }
+.graph .trunk::before, .graph .branch::before {
+  content: "";
+  position: absolute; z-index: 1;
+  left: 15px; width: 2px;
+  background: var(--rule);
+}
+.graph .trunk.pre { padding-bottom: var(--s2); }
+.graph .trunk.pre::before { top: 14px; bottom: 0; }      /* from the start lamp down */
+.graph .trunk.post { padding-top: var(--s2); }
+.graph .trunk.post::before { top: 0; bottom: 14px; }     /* down to the end lamp */
+.graph .trunk .acts, .graph .node { max-width: 480px; }
+.graph .branches {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr);
+  column-gap: var(--branch-gap);
+  overflow-x: auto;   /* many hosts: the branches scroll, the trunk stays */
+}
+.graph .branch { min-width: 0; padding: var(--s5) 0; }
+.graph .branch::before { top: 0; bottom: 0; }
+.graph .branch:not(:first-child)::before { top: 16px; bottom: 16px; }
+.graph .branch h3 { font-size: 14px; padding-left: 32px; margin-bottom: var(--s1); overflow-wrap: anywhere; }
+.graph .fork, .graph .merge {
+  position: absolute; z-index: 1;
+  left: calc(15px - 100% - var(--branch-gap));
+  width: calc(100% + var(--branch-gap) + 2px);
+  height: 16px;
+  border: 0 solid var(--rule);
+  border-right-width: 2px;
+}
+.graph .fork { top: 0; border-top-width: 2px; border-top-right-radius: 12px; }
+.graph .merge { bottom: 0; border-bottom-width: 2px; border-bottom-right-radius: 12px; }
+.graph .act { margin: 0; }
+.graph .act:not(:last-child)::before { content: none; }  /* the branch draws one line */
+.graph .act:focus-visible { outline-offset: -2px; }        /* the scrolling branches clip outside */
+.graph .act[aria-current="true"] { background: var(--panel); }
+.graph .act[data-status="pending"] .glyph,
+.graph .act[data-status="skipped"] .glyph,
+.graph .act .glyph.hand { background: var(--enamel); border-radius: 50%; }
+.graph .act[aria-current="true"][data-status="pending"] .glyph,
+.graph .act[aria-current="true"][data-status="skipped"] .glyph,
+.graph .act[aria-current="true"] .glyph.hand { background: var(--panel); }
+/* The start and the end of the step: lamps like the rail's stations. */
+.graph .node { display: grid; grid-template-columns: 16px 1fr; gap: var(--s2); align-items: start; padding: 4px var(--s2); }
+.graph .node .glyph {
+  position: relative; z-index: 1;
+  width: 16px; height: 16px; margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--ink-2);
+  background: var(--enamel);
+}
+.graph .node[data-state="started"] .glyph { background: var(--ink-2); }
+.graph .node[data-state="done"] .glyph { background: var(--go); border-color: var(--go); }
+.graph .node .name { font: 500 14px var(--font-sign); color: var(--ink-2); line-height: 20px; }
+
 /* --------------------------------------------------------------- questions -- */
 
 .questions:empty { display: none; }

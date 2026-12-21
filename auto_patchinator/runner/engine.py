@@ -33,7 +33,7 @@ from auto_patchinator.actions.sequences import splunk_bin_for
 from auto_patchinator.actions.types import Action, ActionKind, Identity
 from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.executor import streamsets_api
-from auto_patchinator.executor.ssh import EXIT_MARKER, PROMPT_MARKER
+from auto_patchinator.executor.ssh import EXIT_MARKER, PROMPT_MARKER, DryRunConnection
 from auto_patchinator.executor.splunk_cli import (
     RESYNC_SUBCOMMAND,
     find_member,
@@ -305,6 +305,12 @@ class RunEngine:
         self.state = state
         self._state_dir = state_dir
         self._command_seq = itertools.count(1)
+        if dry_run:
+            # A dry run never uses the caller's factory: every connection is a
+            # DryRunConnection, so no caller can make a dry run touch a node. The
+            # executors still send their commands (to it), so a dry run shows exactly
+            # what a live run would send (CommandRun) and only skips waits and checks.
+            connection_factory = DryRunConnection
         self._connection_factory = self._recording(connection_factory)
         self._inventory = inventory
         self._operator: Operator = operator or SilentOperator()
@@ -747,13 +753,6 @@ class RunEngine:
         this to a manual confirmation otherwise. No per-poll event - the heartbeat
         already shows it is alive; each poll is logged to the DEBUG audit log, and the
         final description is in action_state.output/.error."""
-        if self._dry_run:
-            action_state.status = ActionStatus.SUCCESS
-            action_state.output = "simulated (dry-run) - scheduling activity not actually polled"
-            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save_action_state(action_state)
-            return
-
         role = self._inventory.get(scope).role
         owns_connection = connections is None
         if connections is not None:
@@ -769,6 +768,10 @@ class RunEngine:
         try:
             while True:
                 result = connection.run_plain_with_secret(command, creds.password, timeout=30)
+                if self._dry_run:
+                    action_state.status = ActionStatus.SUCCESS
+                    action_state.output = "simulated (dry-run) - nothing sent, scheduling activity not checked"
+                    break
                 fields = parse_member_info(result.output)
                 active, description = scheduling_active(fields)
                 _log.debug("scheduler_wait poll %s / %s: active=%s %s", scope, action.name, active, description)
@@ -819,13 +822,6 @@ class RunEngine:
         TODO.md). Only reached when StreamSets API credentials are configured -
         is_forced_manual routes this to a manual confirmation otherwise, so
         self._streamsets_api_credentials is never None here."""
-        if self._dry_run:
-            action_state.status = ActionStatus.SUCCESS
-            action_state.output = f"simulated (dry-run) - {action.pipeline_label} pipeline not actually touched"
-            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save_action_state(action_state)
-            return
-
         role = self._inventory.get(scope).role
         owns_connection = connections is None
         if connections is not None:
@@ -840,7 +836,7 @@ class RunEngine:
         try:
             trigger_command = streamsets_api.build_command(verb, action.pipeline_id, creds.username)
             trigger_result = connection.run_plain_with_secret(trigger_command, creds.password, timeout=30)
-            if not streamsets_api.http_status_ok(trigger_result.output):
+            if not self._dry_run and not streamsets_api.http_status_ok(trigger_result.output):
                 action_state.status = ActionStatus.FAILED
                 action_state.error = f"{verb} call for {action.pipeline_label} did not return HTTP 200"
             else:
@@ -848,6 +844,12 @@ class RunEngine:
                 deadline = time.monotonic() + action.timeout_seconds
                 while True:
                     status_result = connection.run_plain_with_secret(status_command, creds.password, timeout=30)
+                    if self._dry_run:
+                        action_state.status = ActionStatus.SUCCESS
+                        action_state.output = (
+                            f"simulated (dry-run) - nothing sent, {action.pipeline_label} pipeline not touched"
+                        )
+                        break
                     last_status = streamsets_api.extract_status(status_result.output) or "no status observed"
                     _log.debug(
                         "streamsets_pipeline poll %s / %s (%s): status=%s",
@@ -957,13 +959,6 @@ class RunEngine:
         Always opens its own connections (never passed a _HostConnections cache -
         this is a pre_group action, spanning multiple hosts, not one host's
         per-step action list)."""
-        if self._dry_run:
-            action_state.status = ActionStatus.SUCCESS
-            action_state.output = f"simulated (dry-run) - captain not actually transferred to {action.captain_host}"
-            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save_action_state(action_state)
-            return
-
         captain_host = action.captain_host
         role = self._inventory.get(captain_host).role
         splunk_bin = splunk_bin_for(role)
@@ -1010,6 +1005,12 @@ class RunEngine:
                     description = "no poll attempt completed"
                     while True:
                         result = connection.run_plain_with_secret(status_command, creds.password, timeout=30)
+                        if self._dry_run:
+                            action_state.status = ActionStatus.SUCCESS
+                            action_state.output = (
+                                f"simulated (dry-run) - nothing sent, captain not transferred to {captain_host}"
+                            )
+                            break
                         fields = parse_captain(result.output)
                         label = fields.get("label", "")
                         is_captain = find_member({label: fields}, captain_host) is not None
@@ -1061,13 +1062,6 @@ class RunEngine:
         it regardless; the edit shcluster-config calls are sent with it too, on the
         operator's request), via run_plain_with_secret so the password is never
         literal command text."""
-        if self._dry_run:
-            action_state.status = ActionStatus.SUCCESS
-            action_state.output = "simulated (dry-run) - dynamic election not actually reverted"
-            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save_action_state(action_state)
-            return
-
         captain_host = action.captain_host
         role = self._inventory.get(captain_host).role
         splunk_bin = splunk_bin_for(role)
@@ -1088,9 +1082,12 @@ class RunEngine:
                 f"re-enabling dynamic election on {len(other_members)} other member(s)..."
             )
             with ThreadPoolExecutor(max_workers=self._max_parallel_hosts) as pool:
+                # A copy of this thread's context per task, as in
+                # _run_captain_config_on_other_members: the commands belong to this action.
                 futures = {
                     pool.submit(
-                        self._run_captain_config_command, scope, action, h, election_true_cmd_for(h), creds.password
+                        contextvars.copy_context().run,
+                        self._run_captain_config_command, scope, action, h, election_true_cmd_for(h), creds.password,
                     ): h
                     for h in other_members
                 }
@@ -1108,9 +1105,11 @@ class RunEngine:
             self._save_action_state(action_state)
             return
 
-        if other_members and action.settle_seconds:
+        if other_members and action.settle_seconds and self._dry_run:
+            self._progress(scope, action, f"dry run: the {action.settle_seconds}s settle before the captain is skipped")
+        elif other_members and action.settle_seconds:
             # Only reached when every other member succeeded (a failure returns above).
-            self._progress(scope, action, 
+            self._progress(scope, action,
                 f"waiting {action.settle_seconds}s for the members to settle before the captain itself..."
             )
             _log.info("captain_revert: settling %ss between the other members and the captain", action.settle_seconds)
@@ -1150,6 +1149,10 @@ class RunEngine:
                     description = "no poll attempt completed"
                     while True:
                         result = connection.run_plain_with_secret(status_command, creds.password, timeout=30)
+                        if self._dry_run:
+                            action_state.status = ActionStatus.SUCCESS
+                            action_state.output = "simulated (dry-run) - nothing sent, dynamic election not reverted"
+                            break
                         fields = parse_captain(result.output)
                         is_dynamic = fields.get("dynamic_captain") == "1"
                         description = (
@@ -1202,6 +1205,8 @@ class RunEngine:
             try:
                 connection.connect()
                 result = connection.run_plain_with_secret(command, creds.password, timeout=30)
+                if self._dry_run:
+                    return None  # the command is shown; a dry run has nothing to read
                 members = parse_shcluster_members(result.output)
                 if members:
                     return members, hostname
@@ -1228,17 +1233,18 @@ class RunEngine:
         tool never runs the resync itself. Only reached when Splunk API credentials
         are configured (is_forced_manual routes it to a manual confirmation otherwise),
         so self._splunk_api_credentials is never None here."""
-        if self._dry_run:
-            action_state.status = ActionStatus.SUCCESS
-            action_state.output = "simulated (dry-run) - cluster sync not actually checked"
-            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save_action_state(action_state)
-            return
-
         ask_order = [
             h for h in dict.fromkeys((action.captain_host, *action.cluster_hostnames))
             if not self._inventory.get(h).is_manual_only(Identity.SPLUNK)
         ]
+        if self._dry_run:
+            # The first member a live run asks: its read is the command a live run sends.
+            self._read_shcluster_members(ask_order[:1])
+            action_state.status = ActionStatus.SUCCESS
+            action_state.output = "simulated (dry-run) - nothing sent, cluster sync not checked"
+            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
+            self._save_action_state(action_state)
+            return
         deadline = time.monotonic() + action.timeout_seconds
         try:
             while True:
