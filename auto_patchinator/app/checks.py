@@ -1,0 +1,124 @@
+"""The two read-only checks besides a run - SSH connectivity and the health checks -
+shared by the terminal (check-connectivity / health-check subcommands) and the GUI's
+tabs. Results are reported as CheckSection/CheckLine/Message events through `emit`.
+Both only read: nothing on a node is changed."""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+from auto_patchinator.actions.types import Identity
+from auto_patchinator.config.inventory import Inventory
+from auto_patchinator.errors import UserFacingError
+from auto_patchinator.executor.connectivity import STATUS_FAIL, STATUS_OK, STATUS_SKIP, ConnectivityResult, check_connectivity
+from auto_patchinator.executor.credentials import Credentials, SplunkApiCredentials
+from auto_patchinator.healthcheck import checks as healthcheck
+from auto_patchinator.healthcheck.report import write_report as write_healthcheck_report
+from auto_patchinator.runner.operator import CheckLine, CheckSection, Event, Message
+
+Emit = Callable[[Event], None]
+
+IDENTITY_CHOICES = ("splunk", "root", "all")
+
+# The health-check groups as the CLI and the GUI name them.
+HEALTHCHECK_GROUPS = {
+    "search-heads": healthcheck.GROUP_SEARCH_HEADS,
+    "forwarders": healthcheck.GROUP_FORWARDERS,
+    "indexers": healthcheck.GROUP_INDEXERS,
+}
+HEALTHCHECK_CHOICES = (*HEALTHCHECK_GROUPS, "full")
+
+
+def run_connectivity_check(
+    inventory: Inventory,
+    credentials: Credentials,
+    emit: Emit,
+    identity: str = "splunk",
+    hosts: list[str] | None = None,
+    max_parallel_hosts: int = 1,
+) -> list[ConnectivityResult]:
+    """SSH into each host (all of the inventory, or `hosts`) as the chosen identity
+    and confirm the su step lands on the right user."""
+    if identity not in IDENTITY_CHOICES:
+        raise UserFacingError(f"identity must be one of {', '.join(IDENTITY_CHOICES)}, got {identity!r}")
+    identities = [i for i in (Identity.SPLUNK, Identity.ROOT) if identity in (i.value, "all")]
+
+    host_items = list(inventory.hosts.items())
+    if hosts:
+        unknown = sorted(set(hosts) - inventory.hosts.keys())
+        if unknown:
+            emit(Message(f"host(s) not in the inventory, skipped: {', '.join(unknown)}", "warning"))
+        host_items = [(h, inventory.hosts[h]) for h in hosts if h in inventory.hosts]
+
+    emit(CheckSection(
+        f"Connectivity: {len(host_items)} host(s), identity={identity}",
+        scope_width=max((len(h) for h, _ in host_items), default=20),
+    ))
+    results = check_connectivity(
+        host_items, identities, credentials, *inventory.pas_gateway_address(), inventory,
+        on_result=lambda r: emit(CheckLine(r.hostname, r.status, r.detail, label=r.identity.value)),
+        max_workers=max_parallel_hosts,
+    )
+    ok = sum(1 for r in results if r.status == STATUS_OK)
+    fail = sum(1 for r in results if r.status == STATUS_FAIL)
+    skip = sum(1 for r in results if r.status == STATUS_SKIP)
+    emit(Message(f"{ok} OK  {fail} FAIL  {skip} SKIP", "error" if fail else "success"))
+    if fail:
+        failed = "\n".join(
+            f"  {r.hostname}  [{r.identity.value}]  {r.detail}" for r in results if r.status == STATUS_FAIL
+        )
+        emit(Message(f"Failed hosts:\n{failed}", "error"))
+    return results
+
+
+def run_health_check(
+    inventory: Inventory,
+    credentials: Credentials,
+    splunk_api_credentials: SplunkApiCredentials | None,
+    emit: Emit,
+    group: str = "full",
+    reports_dir: str = "reports",
+    max_parallel_hosts: int = 3,
+) -> tuple[list[healthcheck.CheckResult], Path]:
+    """Run one group's checks (or all of them) and write the markdown report."""
+    if group not in HEALTHCHECK_CHOICES:
+        raise UserFacingError(f"group must be one of {', '.join(HEALTHCHECK_CHOICES)}, got {group!r}")
+    selected = (
+        healthcheck.GROUPS if group == "full"
+        else [g for g in healthcheck.GROUPS if g[0] == HEALTHCHECK_GROUPS[group]]
+    )
+    gateway_host, gateway_port = inventory.pas_gateway_address()
+    ctx = healthcheck.CheckContext(
+        inventory=inventory,
+        credentials=credentials,
+        gateway_host=gateway_host,
+        gateway_port=gateway_port,
+        splunk_api_credentials=splunk_api_credentials,
+        max_parallel_hosts=max_parallel_hosts,
+    )
+
+    all_results: list[healthcheck.CheckResult] = []
+    for _key, display_name, group_checks in selected:
+        if not group_checks:
+            emit(CheckSection(display_name))
+            emit(Message("(no checks registered for this group yet)", "warning"))
+            continue
+        results = healthcheck.run_group_checks(ctx, group_checks)
+        all_results += results
+        emit(CheckSection(
+            display_name,
+            scope_width=max((len(r.scope) for r in results), default=20),
+            label_width=max((len(r.check) for r in results), default=6),
+        ))
+        for r in results:
+            status = {True: "OK", False: "FAIL", None: "SKIP"}[r.passed]
+            emit(CheckLine(r.scope, status, r.detail, label=r.check))
+
+    ok = sum(1 for r in all_results if r.passed is True)
+    fail = sum(1 for r in all_results if r.passed is False)
+    skip = sum(1 for r in all_results if r.passed is None)
+    emit(Message(f"{ok} OK  {fail} FAIL  {skip} SKIP", "error" if fail else "success"))
+    report_path = write_healthcheck_report(all_results, f"{group}-{datetime.now():%Y%m%dT%H%M%S}", reports_dir)
+    emit(Message(f"Report written to {report_path}"))
+    return all_results, report_path

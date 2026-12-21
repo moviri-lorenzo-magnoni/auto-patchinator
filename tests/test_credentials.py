@@ -5,19 +5,22 @@ from auto_patchinator.executor.credentials import (
     ENV_CREDENTIAL_FIELDS,
     SplunkApiCredentials,
     StreamSetsApiCredentials,
-    _prompt_text,
-    _write_env_values,
-    ensure_env_credentials_complete,
+    env_field_status,
     load_splunk_api_credentials,
     load_streamsets_api_credentials,
+    pas_credentials_from_env,
+    save_env_values,
 )
+from auto_patchinator.executor.credentials import write_env_values as _write_env_values
+from auto_patchinator.ui.terminal import prompt_missing_env_fields as ensure_env_credentials_complete
+from auto_patchinator.ui.terminal import prompt_text as _prompt_text
 
 
 def _clear_env(monkeypatch):
-    # _load_dotenv() would otherwise re-populate these straight from a real .env file
+    # load_env() would otherwise re-populate these straight from a real .env file
     # (dotenv fills in anything not already set) - stubbed out so these tests are
     # isolated from whatever secrets the developer's local .env actually has.
-    monkeypatch.setattr("auto_patchinator.executor.credentials._load_dotenv", lambda: None)
+    monkeypatch.setattr("auto_patchinator.executor.credentials.load_env", lambda override=False: None)
     for var in ("SPLUNK_API_TOKEN",) + ENV_CREDENTIAL_FIELDS:
         monkeypatch.delenv(var, raising=False)
 
@@ -294,3 +297,41 @@ def test_write_env_values_creates_from_example_when_env_missing(tmp_path, monkey
     assert "# example header" in content
     assert "AP_USERNAME=alice" in content
     assert "AP_PASSWORD=" in content
+
+
+def test_pas_credentials_from_env_needs_both_values(monkeypatch):
+    _clear_env(monkeypatch)
+    assert pas_credentials_from_env() is None
+    monkeypatch.setenv("AP_USERNAME", "alice")
+    assert pas_credentials_from_env() is None
+    monkeypatch.setenv("AP_PASSWORD", "pw")
+    creds = pas_credentials_from_env()
+    assert creds.username == "alice" and creds.password == "pw"
+
+
+def test_env_field_status_never_returns_a_secret_value(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("AP_USERNAME", "alice")
+    monkeypatch.setenv("AP_PASSWORD", "very-secret")
+    rows = {row["name"]: row for row in env_field_status()}
+    assert rows["AP_USERNAME"] == {**rows["AP_USERNAME"], "set": True, "value": "alice", "secret": False}
+    assert rows["AP_PASSWORD"]["set"] is True and rows["AP_PASSWORD"]["value"] is None
+    assert rows["SPLUNK_API_PASSWORD"]["set"] is False
+    assert rows["SPLUNK_API_USER"]["default"] == "admin"
+    assert "very-secret" not in repr(rows)
+
+
+def test_save_env_values_writes_the_file_and_the_process_environment(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    env_path = tmp_path / ".env"
+    save_env_values({"SPLUNK_API_USER": "admin"}, env_path)
+    assert "SPLUNK_API_USER=admin" in env_path.read_text()
+    assert os.environ["SPLUNK_API_USER"] == "admin"
+
+
+def test_save_env_values_refuses_unknown_keys(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    import pytest
+    with pytest.raises(ValueError, match="not a credential field"):
+        save_env_values({"PATH": "/evil"}, tmp_path / ".env")
+    assert not (tmp_path / ".env").exists()

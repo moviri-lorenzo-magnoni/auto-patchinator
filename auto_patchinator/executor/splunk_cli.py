@@ -2,7 +2,7 @@
 No I/O here - callers run the actual command (over SSH, via run_plain_with_secret)
 and pass the raw output in. Shared by the pre-patch pretest's captain/kvstore checks
 (preflight.py), CAPTAIN_TRANSFER/CAPTAIN_REVERT's verification poll
-(runner/controller.py), and the read-only `health-check` subcommand
+(runner/engine.py), and the read-only `health-check` subcommand
 (healthcheck/checks.py).
 """
 from __future__ import annotations

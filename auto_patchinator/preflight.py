@@ -1,7 +1,8 @@
-"""Pre-patch pretest, run from cli.py:cmd_run before the operator is asked to
-confirm a plan (LIVE runs only - --dry-run skips this, since dry-run's whole point
-is "no SSH at all"; see DOCUMENTATION.md). Three layers, each gated on the previous
-being available:
+"""Pre-patch pretest, run by app/session.py before the operator is asked to confirm
+a plan (LIVE runs only - --dry-run skips this, since dry-run's whole point is "no SSH
+at all"; see DOCUMENTATION.md). Results are reported as CheckSection/CheckLine events
+(runner/operator.py) through `emit`, so the terminal and the GUI show the same thing.
+Three layers, each gated on the previous being available:
 
   1. SSH connectivity, splunk identity, scoped to exactly the hosts THIS plan
      touches - not the whole inventory (see plan_hostnames()). Runs up to
@@ -49,24 +50,29 @@ being available:
      SPLUNK_API_TOKEN - the `splunk show` CLI commands above take `-auth user:pass`,
      not a token flag); skipped with a clear message if only a token is configured.
 
-Never aborts the run itself - failures/warnings are printed clearly and the
-operator still makes the call at the existing "Proceed with this plan?" prompt,
-consistent with this tool's existing warn-don't-abort pattern elsewhere (e.g.
-_load_team_steps's unmapped-rows warning).
+Never aborts the run itself - failures/warnings are reported clearly and the operator
+still makes the call at the "Proceed with this plan?" question, consistent with this
+tool's warn-don't-abort pattern elsewhere (e.g. the unmapped-rows warning in
+app/wave.py).
+
+splunk_show and check_kvstore are public: SKY/tools/captain_switch uses them too.
 """
 from __future__ import annotations
 
 import re
+from typing import Callable
 
 from auto_patchinator.actions.sequences import SPLUNK_BIN, NodeRole
 from auto_patchinator.actions.types import Identity
 from auto_patchinator.config.inventory import Inventory
-from auto_patchinator.executor.connectivity import STATUS_FAIL, STATUS_OK, STATUS_SKIP, check_connectivity
+from auto_patchinator.executor.connectivity import STATUS_FAIL, check_connectivity
 from auto_patchinator.executor.credentials import Credentials, SplunkApiCredentials
 from auto_patchinator.executor.splunk_cli import parse_captain
 from auto_patchinator.executor.ssh import SSHConnection
 from auto_patchinator.plan.run_plan import RunStepPlan
-from auto_patchinator.term import green, red, yellow
+from auto_patchinator.runner.operator import CheckLine, CheckSection, Event, Message
+
+Emit = Callable[[Event], None]
 
 # search_head_stretched and search_head_simple are two SEPARATE Splunk search head
 # clusters in this environment (see DOCUMENTATION.md) - captain status is checked
@@ -97,67 +103,62 @@ def run_pretest(
     gateway_host: str | None,
     gateway_port: int,
     splunk_api_credentials: SplunkApiCredentials | None,
+    emit: Emit,
     max_parallel_hosts: int = 1,
 ) -> bool:
     """Returns True if every check came back clean, False if anything needs the
     operator's attention - never raises, never aborts (see module docstring).
 
-    max_parallel_hosts > 1 checks that many hosts' connectivity concurrently (reuses
-    --max-parallel-hosts - the same "how many hosts at once" knob and the same
-    PAS-gateway-tolerance caution as automatic-mode patching). Only the connectivity
-    checks are parallelized; the Splunk API checks already query only one host per
-    search-head role (see _check_captain/_check_kvstore), so there's nothing to gain
-    from threading those too."""
+    max_parallel_hosts > 1 checks that many hosts' connectivity concurrently (the same
+    knob and PAS-gateway-tolerance caution as the run itself). Only the connectivity
+    checks are parallelized; the Splunk API checks query one host per search-head role."""
     hostnames = plan_hostnames(run_plan)
     host_items = [(h, inventory.get(h)) for h in hostnames]
     all_ok = True
 
-    print(f"\n=== Pretest: connectivity, splunk identity ({len(host_items)} host(s)) ===")
+    emit(CheckSection(f"Pretest: connectivity, splunk identity ({len(host_items)} host(s))",
+                      scope_width=_width(hostnames)))
     all_ok &= _run_connectivity_block(
-        host_items, [Identity.SPLUNK], credentials, gateway_host, gateway_port, inventory, max_parallel_hosts
+        host_items, [Identity.SPLUNK], credentials, gateway_host, gateway_port, inventory, emit, max_parallel_hosts
     )
 
-    print(f"\n=== Pretest: connectivity, root identity ({len(host_items)} host(s)) ===")
+    emit(CheckSection(f"Pretest: connectivity, root identity ({len(host_items)} host(s))",
+                      scope_width=_width(hostnames)))
     all_ok &= _run_connectivity_block(
-        host_items, [Identity.ROOT], credentials, gateway_host, gateway_port, inventory, max_parallel_hosts
+        host_items, [Identity.ROOT], credentials, gateway_host, gateway_port, inventory, emit, max_parallel_hosts
     )
 
-    # Captain transfer/revert (currently manual - see TODO.md's "Automate SH captain
-    # transfer / revert") already instructs the operator to run commands on "every
-    # other search head in the whole cluster (both sites)", not just this wave's own
-    # site - so if this wave touches search_head_stretched at all, splunk-identity
-    # reach to the *rest* of that cluster matters too, even before that step is
-    # automated. Root isn't needed for this - captain transfer only ever runs as
-    # splunk. Only the hosts this wave doesn't already cover are checked here, to
-    # avoid re-testing/duplicate output against the plan-hosts block above.
+    # Captain transfer/revert touch every member of the stretched cluster (both sites),
+    # not just this wave's own site - so splunk-identity reach to the rest of that
+    # cluster matters too. Root isn't needed for it. Only hosts the block above did not
+    # already cover.
     if any(inventory.get(h).role == NodeRole.SEARCH_HEAD_STRETCHED for h in hostnames):
         extra_hosts = [h for h in inventory.stretched_sh_hostnames() if h not in hostnames]
         if extra_hosts:
             extra_items = [(h, inventory.get(h)) for h in extra_hosts]
-            print(
-                f"\n=== Pretest: connectivity, splunk identity, rest of the stretched SH "
-                f"cluster ({len(extra_items)} host(s) not in this wave) ==="
-            )
-            print(
-                "  (needed for captain transfer/revert, which touches the whole cluster - "
-                "both sites - not just this wave's own site)"
-            )
+            emit(CheckSection(
+                f"Pretest: connectivity, splunk identity, rest of the stretched SH cluster "
+                f"({len(extra_items)} host(s) not in this wave)",
+                note="needed for captain transfer/revert, which touches the whole cluster - "
+                     "both sites - not just this wave's own site",
+                scope_width=_width(extra_hosts),
+            ))
             all_ok &= _run_connectivity_block(
                 extra_items, [Identity.SPLUNK], credentials, gateway_host, gateway_port,
-                inventory, max_parallel_hosts,
+                inventory, emit, max_parallel_hosts,
             )
 
-    print("\n=== Pretest: Splunk API checks (captain/election, KV store) ===")
+    emit(CheckSection("Pretest: Splunk API checks (captain/election, KV store)"))
     if splunk_api_credentials is None:
-        print(yellow(
+        emit(Message(
             "SKIPPED - no Splunk API credentials configured (SPLUNK_API_USER + "
-            "SPLUNK_API_PASSWORD in .env). These checks are optional."
+            "SPLUNK_API_PASSWORD in .env). These checks are optional.", "warning",
         ))
     elif not (splunk_api_credentials.username and splunk_api_credentials.password):
-        print(yellow(
+        emit(Message(
             "SKIPPED - these checks run `splunk show ... -auth user:password` over SSH, which "
             "needs SPLUNK_API_USER + SPLUNK_API_PASSWORD specifically; only a "
-            "SPLUNK_API_TOKEN is configured."
+            "SPLUNK_API_TOKEN is configured.", "warning",
         ))
     else:
         by_role: dict[NodeRole, list[str]] = {}
@@ -167,31 +168,33 @@ def run_pretest(
                 by_role.setdefault(role, []).append(hostname)
 
         if not by_role:
-            print("No search-head-role hosts in this plan - nothing to check.")
+            emit(Message("No search-head-role hosts in this plan - nothing to check."))
         else:
             for role, sh_hosts in by_role.items():
-                print(f"\n  -- {role.value} ({len(sh_hosts)} host(s)) --")
+                emit(CheckSection(f"{role.value} ({len(sh_hosts)} host(s))", sub=True, label_width=7))
                 if role in _CAPTAIN_CHECKED_ROLES:
-                    all_ok &= _check_captain(
-                        sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
+                    all_ok &= check_captain(
+                        sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials, emit
                     )
-                all_ok &= _check_kvstore(
-                    sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
+                all_ok &= check_kvstore(
+                    sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials, emit
                 )
 
     return all_ok
 
 
+def _width(hostnames) -> int:
+    return max((len(h) for h in hostnames), default=20)
+
+
 def _run_connectivity_block(
-    host_items, identities, credentials, gateway_host, gateway_port, inventory, max_parallel_hosts=1
+    host_items, identities, credentials, gateway_host, gateway_port, inventory, emit: Emit, max_parallel_hosts=1
 ) -> bool:
-    col_w = max((len(h) for h, _ in host_items), default=20)
     ok = True
 
     def on_result(result) -> None:
         nonlocal ok
-        color = {STATUS_OK: green, STATUS_FAIL: red, STATUS_SKIP: yellow}[result.status]
-        print(f"  {result.hostname:<{col_w}}  [{result.identity.value:<6}]  {color(result.status):<4}  {result.detail}")
+        emit(CheckLine(result.hostname, result.status, result.detail, label=result.identity.value))
         if result.status == STATUS_FAIL:
             ok = False
 
@@ -202,7 +205,7 @@ def _run_connectivity_block(
     return ok
 
 
-def _splunk_show(
+def splunk_show(
     hostname: str,
     inventory: Inventory,
     credentials: Credentials,
@@ -214,9 +217,9 @@ def _splunk_show(
     """Runs `splunk show <subcommand> --verbose -auth "<user>:<password>"` as the
     splunk identity on `hostname` and returns its raw output, with CRLF line endings
     normalized to bare \\n (the PTY-captured output uses \\r\\n throughout - confirmed
-    live, 2026-09-16, see TODO.md; a regex expecting a line boundary right after some
-    captured text silently fails to match if there's a stray \\r in between, which is
-    why this is normalized once here rather than patched into every regex downstream).
+    live, 2026-09-16; a regex expecting a line boundary right after some captured text
+    silently fails to match if there's a stray \\r in between, which is why this is
+    normalized once here rather than patched into every regex downstream).
     The admin password is never sent as literal text - see run_plain_with_secret."""
     host = inventory.get(hostname)
     conn = SSHConnection(
@@ -239,16 +242,16 @@ def _splunk_show(
         conn.close()
 
 
-def _check_captain(
-    hostname: str, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
+def check_captain(
+    hostname: str, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials, emit: Emit
 ) -> bool:
     try:
-        output = _splunk_show(
+        output = splunk_show(
             hostname, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials,
             "shcluster-status",
         )
     except Exception as exc:  # noqa: BLE001 - surfaced to the operator, not swallowed
-        print(red(f"  FAIL  {exc}"))
+        emit(CheckLine(hostname, "FAIL", str(exc), label="captain"))
         return False
 
     # Field names/format confirmed live (2026-09-16): a right-aligned "key : value"
@@ -258,54 +261,59 @@ def _check_captain(
     captain_label = fields.get("label", "?")
     dynamic_raw = fields.get("dynamic_captain")
     if dynamic_raw is None:
-        print(yellow(f"  ?     captain={captain_label}  could not find a 'dynamic_captain :' line "
-                     "in the output - verify shcluster-status's text format against this Splunk "
-                     "version (see the raw output below)."))
-        print(f"  --- raw output ---\n{output}\n  --- end raw output ---")
+        emit(CheckLine(
+            hostname, "WARN",
+            f"captain={captain_label}  could not find a 'dynamic_captain :' line in the output - verify "
+            "shcluster-status's text format against this Splunk version (raw output below).",
+            label="captain", raw=output,
+        ))
         return True  # don't fail the pretest on an unrecognized-but-present response, just flag it
 
-    dynamic = dynamic_raw.lower() in ("1", "true")
-    if dynamic:
-        print(green(f"  OK    captain={captain_label}  election=dynamic"))
+    if dynamic_raw.lower() in ("1", "true"):
+        emit(CheckLine(hostname, "OK", f"captain={captain_label}  election=dynamic", label="captain"))
         return True
-    print(red(
-        f"  WARNING  captain={captain_label}  election=STATIC - dynamic election is "
-        "disabled. If no wave is currently mid-patch, this most likely means a prior "
-        "wave's captain-transfer was never reverted (revert_captain_dynamic) - "
-        "investigate before proceeding."
+    emit(CheckLine(
+        hostname, "FAIL",
+        f"captain={captain_label}  election=STATIC - dynamic election is disabled. If no wave is "
+        "currently mid-patch, this most likely means a prior wave's captain-transfer was never "
+        "reverted (revert_captain_dynamic) - investigate before proceeding.",
+        label="captain",
     ))
     return False
 
 
-def _check_kvstore(
-    hostname: str, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
+def check_kvstore(
+    hostname: str, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials, emit: Emit
 ) -> bool:
     """One query against a single representative host - `kvstore-status --verbose`'s
     "KV store members:" section already reports every member's replicationStatus
     from that host's own view of the replica set, same "ask any member, get the
-    whole cluster's picture" pattern as _check_captain. Confirmed live (2026-09-16,
-    see TODO.md) - this is also how a real, live replication problem on a different
-    member was first caught (a member reporting "Down" while every healthy member
-    reports "Non-captain KV store member" or "KV store captain")."""
+    whole cluster's picture" pattern as check_captain. Confirmed live (2026-09-16) -
+    this is also how a real, live replication problem on a different member was
+    first caught (a member reporting "Down" while every healthy member reports
+    "Non-captain KV store member" or "KV store captain")."""
     try:
-        output = _splunk_show(
+        output = splunk_show(
             hostname, inventory, credentials, gateway_host, gateway_port, splunk_api_credentials,
             "kvstore-status",
         )
     except Exception as exc:  # noqa: BLE001 - surfaced to the operator, not swallowed
-        print(red(f"  FAIL  {exc}"))
+        emit(CheckLine(hostname, "FAIL", str(exc), label="kvstore"))
         return False
 
     # Anchored to the exact line (not just the substring) - the output also has an
     # "Enabled KV store members:" section earlier, which contains "KV store members:"
     # as a substring but none of these hosts' replicationStatus (only backupInProgress/
     # guid/hostAndPort) - a plain \b-bounded search matches that one first and finds
-    # nothing useful. Found live (2026-09-16, see TODO.md).
+    # nothing useful. Found live (2026-09-16).
     members_section = re.search(r"^ KV store members:\s*\n(.*?)\Z", output, re.DOTALL | re.MULTILINE)
     if not members_section:
-        print(yellow("  ?     could not find a 'KV store members:' section in the output - "
-                     "verify kvstore-status's text format against this Splunk version."))
-        print(f"  --- raw output ---\n{output}\n  --- end raw output ---")
+        emit(CheckLine(
+            hostname, "WARN",
+            "could not find a 'KV store members:' section in the output - verify kvstore-status's "
+            "text format against this Splunk version.",
+            label="kvstore", raw=output,
+        ))
         return True  # don't fail the pretest on an unrecognized-but-present response, just flag it
 
     # Each member is a tab-indented "host:port" line followed by its own indented
@@ -313,21 +321,22 @@ def _check_kvstore(
     blocks = re.split(r"\n\t(\S+:\d+)\n", "\n" + members_section.group(1))
     members = {blocks[i]: blocks[i + 1] for i in range(1, len(blocks) - 1, 2)}
     if not members:
-        print(yellow("  ?     'KV store members:' section was present but empty/unparseable - "
-                     "verify kvstore-status's text format against this Splunk version."))
-        print(f"  --- raw output ---\n{output}\n  --- end raw output ---")
+        emit(CheckLine(
+            hostname, "WARN",
+            "'KV store members:' section was present but empty/unparseable - verify "
+            "kvstore-status's text format against this Splunk version.",
+            label="kvstore", raw=output,
+        ))
         return True
 
     ok = True
-    col_w = max(len(m) for m in members)
     for member, block in members.items():
         status_match = re.search(r"replicationStatus\s*:\s*(.+)", block)
         status = status_match.group(1).strip() if status_match else "?"
         # Both observed-healthy values ("Non-captain KV store member", "KV store
         # captain") contain "captain" - anything else (e.g. "Down") doesn't.
         healthy = "captain" in status.lower()
-        color = green if healthy else red
-        print(color(f"  {member:<{col_w}}  {'OK' if healthy else 'FAIL':<4}  replicationStatus={status!r}"))
+        emit(CheckLine(member, "OK" if healthy else "FAIL", f"replicationStatus={status!r}", label="kvstore"))
         if not healthy:
             ok = False
     return ok

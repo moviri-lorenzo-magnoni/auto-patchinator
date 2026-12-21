@@ -9,7 +9,7 @@ for the connection factory; which host isn't relevant to this action's own logic
 stop_streamsets_pipeline()/start_streamsets_pipeline() rather than through the real
 HOST_OVERRIDES plan-building path, which is exercised separately in
 tests/test_sequences.py). Most scenarios below are only exercised for stop - the
-controller logic is identical for start (same method, branching only on
+engine logic is identical for start (same method, branching only on
 action.target_status), so test_started_after_start_call_and_one_status_poll below
 exists mainly to confirm the verb selection (POST .../start, not .../stop) actually
 works, not to re-prove every failure mode a second time.
@@ -17,7 +17,7 @@ works, not to re-prove every failure mode a second time.
 from auto_patchinator.actions.sequences import start_streamsets_pipeline, stop_streamsets_pipeline
 from auto_patchinator.executor.credentials import StreamSetsApiCredentials
 from auto_patchinator.executor.ssh import CommandResult
-from auto_patchinator.runner.controller import RunController, is_forced_manual
+from auto_patchinator.runner.engine import RunEngine, is_forced_manual
 from auto_patchinator.state import store
 from auto_patchinator.state.models import ActionState, ActionStatus
 
@@ -70,8 +70,8 @@ def test_is_forced_manual_with_streamsets_credentials(inventory):
     assert is_forced_manual(inventory, "fw01", action, None, creds) is False
 
 
-def _controller(inventory, connection_factory, dry_run=False):
-    ctrl = RunController(
+def _engine(inventory, connection_factory, dry_run=False):
+    ctrl = RunEngine(
         [], store.build_initial_state("t", "p.xlsx", "s", []), "unused-state-dir",
         connection_factory, inventory, dry_run=dry_run,
         streamsets_api_credentials=StreamSetsApiCredentials(username="admin", password="hunter2"),
@@ -92,10 +92,10 @@ def test_stopped_after_stop_call_and_one_status_poll(inventory):
                 return CommandResult(exit_code=0, output=STOPPING_OUTPUT)
             return CommandResult(exit_code=0, output=STOPPED_OUTPUT)
 
-    ctrl = _controller(inventory, lambda **kw: EventuallyStopped(**kw))
+    ctrl = _engine(inventory, lambda **kw: EventuallyStopped(**kw))
     action = _action()
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.SUCCESS
     assert "RDK" in action_state.output and "STOPPED" in action_state.output
@@ -115,10 +115,10 @@ def test_started_after_start_call_and_one_status_poll(inventory):
                 return CommandResult(exit_code=0, output=STARTING_OUTPUT)
             return CommandResult(exit_code=0, output=RUNNING_OUTPUT)
 
-    ctrl = _controller(inventory, lambda **kw: EventuallyRunning(**kw))
+    ctrl = _engine(inventory, lambda **kw: EventuallyRunning(**kw))
     action = _action(start=True)
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.SUCCESS
     assert "RDK" in action_state.output and "RUNNING" in action_state.output
@@ -136,10 +136,10 @@ def test_still_stopping_across_several_polls_then_settles(inventory):
             attempts["n"] += 1
             return CommandResult(exit_code=0, output=STOPPED_OUTPUT if attempts["n"] >= 3 else STOPPING_OUTPUT)
 
-    ctrl = _controller(inventory, lambda **kw: SlowToStop(**kw))
+    ctrl = _engine(inventory, lambda **kw: SlowToStop(**kw))
     action = _action()
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.SUCCESS
     assert attempts["n"] == 3
@@ -150,10 +150,10 @@ def test_never_settles_times_out(inventory):
         def run_plain_with_secret(self, command, secret, timeout=60):
             return CommandResult(exit_code=0, output=STOPPING_OUTPUT)
 
-    ctrl = _controller(inventory, lambda **kw: NeverStops(**kw))
+    ctrl = _engine(inventory, lambda **kw: NeverStops(**kw))
     action = _action(timeout=0)
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.FAILED
     assert "timed out" in action_state.error
@@ -168,10 +168,10 @@ def test_stop_call_http_error_fails_without_polling(inventory):
             calls.append(command)
             return CommandResult(exit_code=0, output=UNAUTHORIZED_OUTPUT)
 
-    ctrl = _controller(inventory, lambda **kw: Unauthorized(**kw))
+    ctrl = _engine(inventory, lambda **kw: Unauthorized(**kw))
     action = _action()
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.FAILED
     assert "HTTP 200" in action_state.error
@@ -183,10 +183,10 @@ def test_connection_error_marks_failed(inventory):
         def run_plain_with_secret(self, command, secret, timeout=60):
             raise RuntimeError("connection reset")
 
-    ctrl = _controller(inventory, lambda **kw: Exploding(**kw))
+    ctrl = _engine(inventory, lambda **kw: Exploding(**kw))
     action = _action()
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.FAILED
     assert "connection reset" in action_state.error
@@ -196,10 +196,10 @@ def test_dry_run_never_connects(inventory):
     def exploding_factory(**kw):
         raise AssertionError("dry-run should never open a real connection")
 
-    ctrl = _controller(inventory, exploding_factory, dry_run=True)
+    ctrl = _engine(inventory, exploding_factory, dry_run=True)
     action = _action()
     action_state = ActionState(name=action.name)
-    ctrl._execute("fw01", action, action_state)
+    ctrl.execute_action("fw01", action, action_state)
 
     assert action_state.status == ActionStatus.SUCCESS
     assert "dry-run" in action_state.output

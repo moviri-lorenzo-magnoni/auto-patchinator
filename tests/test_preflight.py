@@ -1,5 +1,5 @@
 """Tests for the pretest orchestration (preflight.py). No real SSH - check_connectivity
-and preflight._splunk_show are monkeypatched."""
+and preflight.splunk_show are monkeypatched."""
 from auto_patchinator.actions.types import Identity
 from auto_patchinator.executor.connectivity import STATUS_FAIL, STATUS_OK, ConnectivityResult
 from auto_patchinator.executor.credentials import Credentials, SplunkApiCredentials
@@ -7,6 +7,7 @@ from auto_patchinator.plan.action_mapping import map_team_steps
 from auto_patchinator.plan.dependency import resolve_order
 from auto_patchinator.plan.run_plan import build_run_plan
 from auto_patchinator import preflight
+from auto_patchinator.ui.terminal import TerminalOperator
 from tests.conftest import TEAM, make_raw
 
 # Trimmed but structurally verbatim from a real `splunk show shcluster-status --verbose
@@ -137,9 +138,9 @@ def test_pretest_skips_splunk_checks_when_no_credentials(inventory, monkeypatch,
     def exploding(*a, **kw):
         raise AssertionError("should never run splunk show with no credentials")
 
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", exploding)
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", exploding)
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None, TerminalOperator().event)
     assert ok is True
     assert "SKIPPED" in capsys.readouterr().out
 
@@ -153,10 +154,10 @@ def test_pretest_skips_splunk_checks_when_only_a_token_is_configured(inventory, 
     def exploding(*a, **kw):
         raise AssertionError("should never run splunk show with only a token configured")
 
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", exploding)
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", exploding)
 
     ok = preflight.run_pretest(
-        plan, inventory, Credentials("u", "p"), "gw", 22, SplunkApiCredentials(token="tok")
+        plan, inventory, Credentials("u", "p"), "gw", 22, SplunkApiCredentials(token="tok"), TerminalOperator().event,
     )
     assert ok is True
     assert "SKIPPED" in capsys.readouterr().out
@@ -178,9 +179,9 @@ def test_pretest_checks_kvstore_per_search_head_role_and_captain_only_for_the_st
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
         ("shs01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses, calls))
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show(responses, calls))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is True
     assert sorted(calls) == [("shs01", "kvstore-status"), ("shx01", "kvstore-status"), ("shx01", "shcluster-status")]
     assert not any(h == "shx02" for h, _sub in calls)  # shx02 never queried - shx01 covers the role
@@ -196,9 +197,9 @@ def test_simple_cluster_with_a_static_captain_is_not_flagged(inventory, monkeypa
         ("shs01", "shcluster-status"): SHCLUSTER_STATUS_STATIC,  # would be a red flag on the stretched cluster
         ("shs01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses, calls))
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show(responses, calls))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is True
     assert calls == [("shs01", "kvstore-status")]
     assert "STATIC" not in capsys.readouterr().out
@@ -211,9 +212,9 @@ def test_static_captain_election_is_flagged_as_a_problem(inventory, monkeypatch,
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_STATIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses))
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show(responses))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is False
     assert "STATIC" in capsys.readouterr().out
 
@@ -225,9 +226,9 @@ def test_one_down_kvstore_member_is_flagged_without_failing_the_others(inventory
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ONE_MEMBER_DOWN,
     }
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses))
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show(responses))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is False
     out = capsys.readouterr().out
     assert "prdrmlbbspksh02.sky.local:8191" in out and "Down" in out
@@ -243,9 +244,9 @@ def test_kvstore_query_failure_marks_pretest_unhealthy(inventory, monkeypatch):
             return SHCLUSTER_STATUS_DYNAMIC
         raise RuntimeError(f"{hostname}: could not reach management port 8089")
 
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", fake_show)
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", fake_show)
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is False
 
 
@@ -255,7 +256,7 @@ def test_connectivity_failure_marks_pretest_unhealthy_even_without_splunk_creds(
         "auto_patchinator.preflight.check_connectivity",
         _ok_connectivity(status=STATUS_FAIL, detail="Authentication failed."),
     )
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None, TerminalOperator().event)
     assert ok is False
 
 
@@ -266,12 +267,12 @@ def test_pretest_checks_rest_of_stretched_cluster_splunk_only(inventory, monkeyp
     plan = _plan(inventory, {1: ("shx01",)})
     calls = []
     monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", _recording_connectivity(calls))
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show({
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show({
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is True
 
     # plan-hosts splunk, plan-hosts root, extra-cluster splunk - in that order
@@ -287,7 +288,7 @@ def test_pretest_skips_extra_cluster_check_when_no_stretched_host_in_plan(invent
     calls = []
     monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", _recording_connectivity(calls))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, None, TerminalOperator().event)
     assert ok is True
     assert len(calls) == 2  # just the plan-hosts splunk + root blocks
     assert not any("shx02" in hosts for hosts, _identities in calls)
@@ -297,12 +298,12 @@ def test_pretest_extra_cluster_check_skipped_when_plan_already_covers_whole_clus
     plan = _plan(inventory, {1: ("shx01", "shx02")})
     calls = []
     monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", _recording_connectivity(calls))
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show({
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show({
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is True
     assert len(calls) == 2  # nothing "extra" left to check - plan already has both sites
 
@@ -319,10 +320,10 @@ def test_pretest_extra_cluster_connectivity_failure_marks_pretest_unhealthy(inve
                     on_result(ConnectivityResult(hostname, identity, status, "detail"))
 
     monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", fake)
-    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show({
+    monkeypatch.setattr("auto_patchinator.preflight.splunk_show", _fake_splunk_show({
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }))
 
-    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS, TerminalOperator().event)
     assert ok is False

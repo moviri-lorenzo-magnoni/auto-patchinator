@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from auto_patchinator.cli import _prompt_for_excel_path
+from auto_patchinator.ui.terminal import choose_excel as _prompt_for_excel_path
 from auto_patchinator.config.paths import (
     DEFAULT_INVENTORY_PATH,
     PLANS_DIR,
@@ -104,7 +104,7 @@ def test_prompt_for_excel_blank_cancels(tmp_path, monkeypatch):
     plans.mkdir()
     (plans / "a.xlsx").write_text("x")
     monkeypatch.setattr("builtins.input", lambda *_: "")
-    with pytest.raises(SystemExit, match="No Excel file selected"):
+    with pytest.raises(UserFacingError, match="No Excel file selected"):
         _prompt_for_excel_path()
 
 
@@ -117,5 +117,5 @@ def test_prompt_for_excel_no_candidates_asks_for_path(tmp_path, monkeypatch):
 def test_prompt_for_excel_no_candidates_blank_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", lambda *_: "")
-    with pytest.raises(SystemExit, match="No Excel file provided"):
+    with pytest.raises(UserFacingError, match="No Excel file provided"):
         _prompt_for_excel_path()

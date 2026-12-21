@@ -1,0 +1,196 @@
+"""One wave run, from "the plan is resolved" to "the report is written" - the same flow
+whether the terminal or the GUI drives it, so the two cannot drift apart:
+
+  1. LIVE only: the pretest (SSH reach, captain/election, KV store) - preflight.py
+  2. the operator confirms the plan (Operator.confirm_proceed)
+  3. an incomplete run of this same plan is offered for resume (Operator.choose_resume)
+  4. only that run's state file is kept; the run log is opened
+  5. the engine runs every remaining step (runner/engine.py)
+  6. after a stop: keep the progress for a resume, or discard it (Operator.save_on_quit)
+  7. the markdown report is written
+
+Credentials are gathered by the front end before this starts (terminal prompts, GUI
+settings); this module never asks for them.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from auto_patchinator.app.wave import WavePrep
+from auto_patchinator.config.inventory import Inventory
+from auto_patchinator.executor.credentials import Credentials
+from auto_patchinator.executor.ssh import DryRunConnection, SSHConnection
+from auto_patchinator.logging_setup import setup_run_logging
+from auto_patchinator.plan.wave_mapping import HOST_SHEET_NAME
+from auto_patchinator.preflight import run_pretest
+from auto_patchinator.reports.report import write_report
+from auto_patchinator.runner.engine import ConnectionFactory, RunEngine
+from auto_patchinator.runner.operator import Message, Operator, RunFinished
+from auto_patchinator.state import store
+from auto_patchinator.state.models import RunState
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass
+class RunOptions:
+    dry_run: bool
+    max_parallel_hosts: int = 3
+    state_dir: str = "state"
+    reports_dir: str = "reports"
+    logs_dir: str = "logs"
+
+    def __post_init__(self) -> None:
+        if self.max_parallel_hosts < 1:
+            raise ValueError(f"max_parallel_hosts must be at least 1, got {self.max_parallel_hosts}")
+
+
+@dataclass
+class SessionResult:
+    outcome: str  # complete | stopped | aborted
+    run_id: str | None = None
+    report_path: str | None = None
+
+
+def make_connection_factory(
+    inventory: Inventory, credentials: Credentials | None, dry_run: bool
+) -> ConnectionFactory:
+    """SSH through the PAS gateway for a LIVE run; simulated connections for a dry run."""
+    gateway_host, gateway_port = inventory.pas_gateway_address()
+
+    def factory(hostname: str, identity, role):
+        if dry_run:
+            return DryRunConnection(hostname, identity, role)
+        host = inventory.get(hostname)
+        return SSHConnection(
+            hostname, identity, role, credentials,
+            pas_gateway=gateway_host,
+            port=gateway_port,
+            pas_domain_suffix=host.effective_pas_domain_suffix(inventory.pas_domain_suffix),
+            pas_port=host.effective_pas_port(inventory.pas_port),
+            splunk_su_command=host.splunk_su_command,
+            pas_suffixes=inventory.pas_suffixes,
+        )
+
+    return factory
+
+
+class RunSession:
+    def __init__(
+        self,
+        prep: WavePrep,
+        options: RunOptions,
+        operator: Operator,
+        credentials: Credentials | None = None,
+        splunk_api_credentials=None,
+        streamsets_api_credentials=None,
+        connection_factory: ConnectionFactory | None = None,
+    ) -> None:
+        if not options.dry_run and credentials is None:
+            raise ValueError("a LIVE run needs the PAS credentials (AP_USERNAME / AP_PASSWORD)")
+        self._prep = prep
+        self._options = options
+        self._operator = operator
+        self._credentials = credentials
+        self._splunk_api_credentials = splunk_api_credentials
+        self._streamsets_api_credentials = streamsets_api_credentials
+        self._connection_factory = connection_factory or make_connection_factory(
+            prep.inventory, credentials, options.dry_run
+        )
+        self._engine: RunEngine | None = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def request_stop(self) -> None:
+        """Stop after the actions in flight; before the run starts, cancel it."""
+        with self._lock:
+            self._stop.set()
+            if self._engine is not None:
+                self._engine.request_stop()
+
+    def run(self) -> SessionResult:
+        options, prep = self._options, self._prep
+        gateway_host, gateway_port = prep.inventory.pas_gateway_address()
+
+        pretest_ok = None
+        if not options.dry_run:
+            pretest_log = setup_run_logging(options.logs_dir, f"pretest-{datetime.now():%Y%m%dT%H%M%S}")
+            self._say(f"Logging pretest to {pretest_log}")
+            pretest_ok = run_pretest(
+                prep.run_plan, prep.inventory, self._credentials, gateway_host, gateway_port,
+                self._splunk_api_credentials, self._operator.event,
+                max_parallel_hosts=options.max_parallel_hosts,
+            )
+        if self._stop.is_set() or not self._operator.confirm_proceed(pretest_ok):
+            self._say("Aborted, nothing was done.")
+            return self._finish(SessionResult("aborted"))
+
+        state = self._choose_state()
+        store.save(state, options.state_dir)
+        store.prune_other_states(options.state_dir, state.run_id)
+
+        log_path = setup_run_logging(options.logs_dir, state.run_id)
+        self._say(f"Logging to {log_path}")
+        _log.info(
+            "run %s | mode=%s | max_parallel_hosts=%s | excel=%s | host_sheet=%s | team_filter=%s | pas_gateway=%s:%s",
+            state.run_id, "dry-run" if options.dry_run else "LIVE", options.max_parallel_hosts, prep.excel,
+            HOST_SHEET_NAME, prep.team_filter, gateway_host, gateway_port,
+        )
+        for p in prep.run_plan:
+            _log.info("plan: step %s %s groups=%s hosts=%s", p.excel_step, p.verb.value, list(p.groups), list(p.hostnames))
+
+        with self._lock:
+            self._engine = RunEngine(
+                prep.run_plan, state, options.state_dir, self._connection_factory, prep.inventory,
+                operator=self._operator,
+                dry_run=options.dry_run,
+                max_parallel_hosts=options.max_parallel_hosts,
+                splunk_api_credentials=self._splunk_api_credentials,
+                streamsets_api_credentials=self._streamsets_api_credentials,
+            )
+            if self._stop.is_set():
+                self._engine.request_stop()
+        outcome = self._engine.run()
+
+        if outcome == "stopped":
+            if self._operator.save_on_quit(state.run_id):
+                _log.info("operator saved run state %s", state.run_id)
+                self._say("Progress saved - start the same wave again to resume from here.")
+            else:
+                store.delete_run(state.run_id, options.state_dir)
+                _log.info("operator discarded run state %s", state.run_id)
+                self._say("Progress discarded.")
+
+        report_path = write_report(state, prep.run_plan, options.reports_dir)
+        self._say(f"Report written to {report_path}")
+        return self._finish(SessionResult(outcome, state.run_id, str(report_path)))
+
+    # ------------------------------------------------------------------
+
+    def _say(self, text: str, level: str = "info") -> None:
+        self._operator.event(Message(text, level))
+
+    def _finish(self, result: SessionResult) -> SessionResult:
+        self._operator.event(RunFinished(result.outcome, result.run_id, result.report_path))
+        return result
+
+    def _choose_state(self) -> RunState:
+        options, prep = self._options, self._prep
+        resumable = store.find_incomplete_run(options.state_dir)
+        if resumable is not None:
+            existing = store.load(resumable)
+            if not store.state_matches_plan(existing, prep.run_plan):
+                self._say(
+                    f"An incomplete run ({existing.run_id}) is saved, but it does not match this plan "
+                    "(another wave, or saved by an older version of the tool) - it cannot be resumed. "
+                    "Starting a fresh run; the old state is removed.",
+                    "warning",
+                )
+            elif self._operator.choose_resume(existing.run_id, existing.updated_at):
+                return existing
+        run_id = f"{Path(prep.excel).stem}-{datetime.now():%Y%m%dT%H%M%S}"
+        return store.build_initial_state(run_id, prep.excel, HOST_SHEET_NAME, prep.run_plan)

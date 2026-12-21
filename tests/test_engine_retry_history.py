@@ -7,10 +7,11 @@ from auto_patchinator.executor.ssh import CommandResult
 from auto_patchinator.plan.action_mapping import map_team_steps
 from auto_patchinator.plan.dependency import resolve_order
 from auto_patchinator.plan.run_plan import build_run_plan
-from auto_patchinator.runner.controller import RunController
+from auto_patchinator.runner.engine import RunEngine
 from auto_patchinator.state import store
 from auto_patchinator.state.models import ActionStatus
-from tests.conftest import TEAM, make_raw
+from auto_patchinator.runner.operator import FailureAnswer
+from tests.conftest import TEAM, FakeOperator, make_raw
 
 
 class FlakyConnection:
@@ -43,16 +44,11 @@ def _stop_step_plan(inventory, hostname="dp01"):
     return plan, state
 
 
-def test_retry_after_failure_archives_the_attempt_and_keeps_final_success(tmp_path, inventory, monkeypatch):
+def test_retry_after_failure_archives_the_attempt_and_keeps_final_success(tmp_path, inventory):
     plan, state = _stop_step_plan(inventory)
     counts: dict = {}
     factory = lambda hostname, identity, role: FlakyConnection(hostname, identity, role, counts)
-    ctrl = RunController(plan, state, str(tmp_path), factory, inventory)
-
-    # mode=automatic, "r" (retry) at the failure menu for stop_splunk, then ENTER
-    # for the step's post-group "send mail" MANUAL confirmation.
-    feed = iter(["a", "r", ""])
-    monkeypatch.setattr("builtins.input", lambda *_: next(feed))
+    ctrl = RunEngine(plan, state, str(tmp_path), factory, inventory, operator=FakeOperator(failure=[FailureAnswer.RETRY]))
     ctrl.run()
 
     assert ctrl.state.is_complete()
@@ -66,16 +62,12 @@ def test_retry_after_failure_archives_the_attempt_and_keeps_final_success(tmp_pa
     assert action.history[0]["at"] != action.updated_at
 
 
-def test_mark_done_after_failure_without_retrying_still_archives_the_attempt(tmp_path, inventory, monkeypatch):
+def test_mark_done_after_failure_without_retrying_still_archives_the_attempt(tmp_path, inventory):
     plan, state = _stop_step_plan(inventory)
     counts: dict = {}
     factory = lambda hostname, identity, role: FlakyConnection(hostname, identity, role, counts)
-    ctrl = RunController(plan, state, str(tmp_path), factory, inventory)
-
-    # mode=automatic, "d" (mark done manually) at the failure menu - never retries -
-    # then ENTER for the step's post-group "send mail" MANUAL confirmation.
-    feed = iter(["a", "d", ""])
-    monkeypatch.setattr("builtins.input", lambda *_: next(feed))
+    # mark done manually at the failure menu - never retries
+    ctrl = RunEngine(plan, state, str(tmp_path), factory, inventory, operator=FakeOperator(failure=[FailureAnswer.MARK_DONE]))
     ctrl.run()
 
     assert ctrl.state.is_complete()

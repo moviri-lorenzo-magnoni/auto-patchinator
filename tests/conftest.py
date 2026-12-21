@@ -75,3 +75,58 @@ def plan_xlsx(tmp_path: Path) -> Path:
         ["foreign01.sky.local", "foreign01", 1, "NO PROD"],  # not in inventory
     ]
     return write_workbook(tmp_path / "plan.xlsx", {"Plan": rows, "List Host NO IT": host_rows})
+
+
+class FakeOperator:
+    """A scripted Operator for engine/session tests. Each question takes the next
+    answer from its own queue, or a default when the queue is empty: manual -> DONE,
+    KV store clean -> CLEAN, failure -> QUIT (a test that didn't script a failure must
+    not loop on retries). Every event and question is recorded, thread-safely."""
+
+    def __init__(self, *, manual=(), failure=(), kvstore=(), proceed=True, resume=False, save=True):
+        import threading
+
+        from auto_patchinator.runner.operator import FailureAnswer, KvstoreAnswer, ManualAnswer
+
+        self._lock = threading.Lock()
+        self._manual, self._failure, self._kvstore = list(manual), list(failure), list(kvstore)
+        self._defaults = (ManualAnswer.DONE, FailureAnswer.QUIT, KvstoreAnswer.CLEAN)
+        self.proceed, self.resume, self.save = proceed, resume, save
+        self.events: list = []
+        self.asked: list[tuple] = []
+
+    def _next(self, queue, default):
+        with self._lock:
+            return queue.pop(0) if queue else default
+
+    def event(self, event):
+        with self._lock:
+            self.events.append(event)
+
+    def of(self, cls) -> list:
+        with self._lock:
+            return [e for e in self.events if isinstance(e, cls)]
+
+    def confirm_manual(self, step, scope, action):
+        self.asked.append(("manual", scope, action.name))
+        return self._next(self._manual, self._defaults[0])
+
+    def on_failure(self, step, scope, action, action_state):
+        self.asked.append(("failure", scope, action.name))
+        return self._next(self._failure, self._defaults[1])
+
+    def confirm_kvstore_clean(self, hostname):
+        self.asked.append(("kvstore", hostname))
+        return self._next(self._kvstore, self._defaults[2])
+
+    def confirm_proceed(self, pretest_ok):
+        self.asked.append(("proceed", pretest_ok))
+        return self.proceed
+
+    def choose_resume(self, run_id, updated_at):
+        self.asked.append(("resume", run_id))
+        return self.resume
+
+    def save_on_quit(self, run_id):
+        self.asked.append(("save_on_quit", run_id))
+        return self.save

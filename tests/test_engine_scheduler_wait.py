@@ -10,7 +10,7 @@ from auto_patchinator.executor.ssh import CommandResult
 from auto_patchinator.plan.action_mapping import map_team_steps
 from auto_patchinator.plan.dependency import resolve_order
 from auto_patchinator.plan.run_plan import build_run_plan
-from auto_patchinator.runner.controller import RunController, is_forced_manual
+from auto_patchinator.runner.engine import RunEngine, is_forced_manual
 from auto_patchinator.state import store
 from auto_patchinator.state.models import ActionStatus
 from tests.conftest import TEAM, make_raw
@@ -69,8 +69,8 @@ def test_is_forced_manual_with_splunk_api_credentials(inventory):
     assert is_forced_manual(inventory, "shx01", action, creds) is False
 
 
-def _controller(inventory, plan, state, connection_factory, poll_interval=0, timeout=5):
-    ctrl = RunController(
+def _engine(inventory, plan, state, connection_factory, poll_interval=0, timeout=5):
+    ctrl = RunEngine(
         plan, state, "unused-state-dir", connection_factory, inventory,
         splunk_api_credentials=SplunkApiCredentials(username="admin", password="hunter2"),
     )
@@ -89,8 +89,8 @@ def test_active_on_first_poll(inventory):
         def run_plain_with_secret(self, command, secret, timeout=60):
             return CommandResult(exit_code=0, output=ACTIVE_OUTPUT)
 
-    ctrl, action, action_state = _controller(inventory, plan, state, lambda **kw: Active(**kw))
-    ctrl._execute("shx01", action, action_state)
+    ctrl, action, action_state = _engine(inventory, plan, state, lambda **kw: Active(**kw))
+    ctrl.execute_action("shx01", action, action_state)
     assert action_state.status == ActionStatus.SUCCESS
     assert "active_historical_search_count=7" in action_state.output
 
@@ -104,8 +104,8 @@ def test_inactive_then_active_after_a_few_polls(inventory):
             attempts["n"] += 1
             return CommandResult(exit_code=0, output=ACTIVE_OUTPUT if attempts["n"] >= 3 else INACTIVE_OUTPUT)
 
-    ctrl, action, action_state = _controller(inventory, plan, state, lambda **kw: EventuallyActive(**kw))
-    ctrl._execute("shx01", action, action_state)
+    ctrl, action, action_state = _engine(inventory, plan, state, lambda **kw: EventuallyActive(**kw))
+    ctrl.execute_action("shx01", action, action_state)
     assert action_state.status == ActionStatus.SUCCESS
     assert attempts["n"] == 3
 
@@ -117,8 +117,8 @@ def test_never_active_times_out_with_remediation_suggestion(inventory):
         def run_plain_with_secret(self, command, secret, timeout=60):
             return CommandResult(exit_code=0, output=INACTIVE_OUTPUT)
 
-    ctrl, action, action_state = _controller(inventory, plan, state, lambda **kw: NeverActive(**kw), timeout=0)
-    ctrl._execute("shx01", action, action_state)
+    ctrl, action, action_state = _engine(inventory, plan, state, lambda **kw: NeverActive(**kw), timeout=0)
+    ctrl.execute_action("shx01", action, action_state)
     assert action_state.status == ActionStatus.FAILED
     assert "timed out" in action_state.error
     # The operator-requested failure guidance (2026-10-22): wait longer first, restart
@@ -134,8 +134,8 @@ def test_connection_error_marks_failed(inventory):
         def run_plain_with_secret(self, command, secret, timeout=60):
             raise RuntimeError("connection reset")
 
-    ctrl, action, action_state = _controller(inventory, plan, state, lambda **kw: Exploding(**kw))
-    ctrl._execute("shx01", action, action_state)
+    ctrl, action, action_state = _engine(inventory, plan, state, lambda **kw: Exploding(**kw))
+    ctrl.execute_action("shx01", action, action_state)
     assert action_state.status == ActionStatus.FAILED
     assert "connection reset" in action_state.error
 
@@ -146,13 +146,13 @@ def test_dry_run_never_connects(inventory):
     def exploding_factory(**kw):
         raise AssertionError("dry-run should never open a real connection")
 
-    ctrl = RunController(
+    ctrl = RunEngine(
         plan, state, "unused-state-dir", exploding_factory, inventory,
         dry_run=True, splunk_api_credentials=SplunkApiCredentials(username="admin", password="hunter2"),
     )
     ctrl._save = lambda: None
     action, index = _scheduler_wait_action(plan)
     action_state = state.steps[4].per_host["shx01"][index]
-    ctrl._execute("shx01", action, action_state)
+    ctrl.execute_action("shx01", action, action_state)
     assert action_state.status == ActionStatus.SUCCESS
     assert "dry-run" in action_state.output

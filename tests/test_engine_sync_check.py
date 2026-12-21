@@ -9,12 +9,13 @@ from auto_patchinator.actions.sequences import shc_sync_check
 from auto_patchinator.actions.types import ActionKind
 from auto_patchinator.executor.credentials import SplunkApiCredentials
 from auto_patchinator.executor.ssh import CommandResult
-from auto_patchinator.runner.controller import RunController, is_forced_manual
+from auto_patchinator.runner.engine import RunEngine, is_forced_manual
+from auto_patchinator.ui.terminal import TerminalOperator
 from auto_patchinator.state import store
 from auto_patchinator.state.models import ActionState, ActionStatus
 
 CAPTAIN = "shx01"
-CLUSTER = (CAPTAIN, "dp01", "fw01")  # dp01/fw01: stand-ins for the other members (see test_controller_captain.py)
+CLUSTER = (CAPTAIN, "dp01", "fw01")  # dp01/fw01: stand-ins for the other members (see test_engine_captain.py)
 CREDS = SplunkApiCredentials(username="admin", password="hunter2")
 
 
@@ -90,10 +91,10 @@ def _action(poll_interval=0, timeout=5):
     return action
 
 
-def _controller(inventory, factory, dry_run=False):
-    ctrl = RunController(
+def _engine(inventory, factory, dry_run=False, operator=None):
+    ctrl = RunEngine(
         [], store.build_initial_state("t", "p.xlsx", "s", []), "unused-state-dir",
-        factory, inventory, splunk_api_credentials=CREDS, dry_run=dry_run,
+        factory, inventory, operator=operator, splunk_api_credentials=CREDS, dry_run=dry_run,
     )
     ctrl._save = lambda: None
     return ctrl
@@ -102,7 +103,7 @@ def _controller(inventory, factory, dry_run=False):
 def _run(inventory, factory, action=None, **kw):
     action = action or _action(**kw)
     action_state = ActionState(name=action.name)
-    _controller(inventory, factory)._execute("__post_group__", action, action_state)
+    _engine(inventory, factory).execute_action("__post_group__", action, action_state)
     return action_state
 
 
@@ -115,7 +116,7 @@ def test_action_shape_and_manual_note_names_the_resync_command():
     assert action.kind == ActionKind.SHC_SYNC_CHECK
     assert action.captain_host == CAPTAIN and action.cluster_hostnames == CLUSTER
     assert "resync shcluster-replicated-config" in action.note
-    # lines indented 3+ spaces are the literal commands the manual guide highlights
+    # lines indented 3+ spaces are the literal commands an operator copies by hand
     commands = [line.strip() for line in action.note.splitlines() if line.startswith("   ")]
     assert any("show shcluster-status --verbose" in c for c in commands)
     assert any(c.endswith("resync shcluster-replicated-config") for c in commands)
@@ -221,7 +222,7 @@ def test_dry_run_touches_nothing(inventory):
     calls = _Calls()
     action = _action()
     action_state = ActionState(name=action.name)
-    _controller(inventory, _factory(calls, []), dry_run=True)._execute("__post_group__", action, action_state)
+    _engine(inventory, _factory(calls, []), dry_run=True).execute_action("__post_group__", action, action_state)
 
     assert action_state.status == ActionStatus.SUCCESS
     assert calls.entries == []
@@ -234,10 +235,10 @@ def test_failure_block_shows_the_command_and_retry_after_the_resync_passes(inven
     calls = _Calls()
     action = _action(timeout=0)
     action_state = ActionState(name=action.name)
-    ctrl = _controller(inventory, _factory(calls, [FW01_MISSING, ALL_OK]))
+    ctrl = _engine(inventory, _factory(calls, [FW01_MISSING, ALL_OK]), operator=TerminalOperator())
     monkeypatch.setattr("builtins.input", lambda *_: "r")
 
-    outcome = ctrl._attempt_with_retry("__post_group__", action, action_state, auto=False)
+    outcome = ctrl._attempt_with_retry("__post_group__", 0, action, action_state, animate=False)
 
     assert outcome == "continue"
     assert action_state.status == ActionStatus.SUCCESS

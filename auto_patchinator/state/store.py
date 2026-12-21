@@ -90,3 +90,26 @@ def find_incomplete_run(directory: str | Path) -> Path | None:
         if not load(path).is_complete():
             return path
     return None
+
+
+def state_matches_plan(state: RunState, run_plan: list[RunStepPlan]) -> bool:
+    """Whether a saved run has exactly this plan's shape: same steps in the same order,
+    and the same action names in every scope. State is index-based, so resuming a run
+    saved for another wave - or by a tool version that injects a different set of
+    actions - would mark the wrong actions done."""
+    if state.step_order != [p.excel_step for p in run_plan]:
+        return False
+    for step_plan in run_plan:
+        step_state = state.steps.get(step_plan.excel_step)
+        if step_state is None:
+            return False
+        if [a.name for a in step_plan.pre_group_actions] != [a.name for a in step_state.pre_group]:
+            return False
+        if [a.name for a in step_plan.post_group_actions] != [a.name for a in step_state.post_group]:
+            return False
+        if set(step_plan.per_host_actions) != set(step_state.per_host):
+            return False
+        for hostname, actions in step_plan.per_host_actions.items():
+            if [a.name for a in actions] != [a.name for a in step_state.per_host[hostname]]:
+                return False
+    return True

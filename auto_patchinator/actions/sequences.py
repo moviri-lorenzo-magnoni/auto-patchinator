@@ -150,7 +150,7 @@ def wait_for_scheduling_resumed(splunk_bin: str) -> Action:
     search heads (see the module-level comment above for why a separate membership-
     only check was removed). Needs Splunk API credentials (SPLUNK_API_USER +
     SPLUNK_API_PASSWORD in .env); forced manual (verify by hand) if they aren't
-    configured - see runner/controller.py's is_forced_manual."""
+    configured - see runner/engine.py's is_forced_manual."""
     return Action(
         name="wait_for_scheduling_resumed",
         kind=ActionKind.SCHEDULER_WAIT,
@@ -362,8 +362,8 @@ def search_head_stretched_sequences() -> RoleSequences:
     # stretched-SH start). clean_kvstore must run before
     # start_splunk, not after - the KV store is cleaned while splunk is still down.
     # It's only needed when the node was down long enough for its local copy to go
-    # stale, so automatic mode asks the operator per host, right before it runs
-    # (runner/controller.py's _confirm_kvstore_clean_auto) rather than always forcing it.
+    # stale, so the engine asks the operator once per run, the first time it comes up
+    # (runner/engine.py's _confirm_kvstore_clean) rather than always forcing it.
     return RoleSequences(
         stop_per_node=_default_stop(SPLUNK_BIN),
         start_per_node=(
@@ -461,7 +461,7 @@ HOST_OVERRIDES = {
 }
 
 # Hosts where the splunk-level identity cannot be used over SSH at all; every action that
-# needs Identity.SPLUNK on these hosts is forced to MANUAL by the executor/run controller.
+# needs Identity.SPLUNK on these hosts is forced to MANUAL by the run engine.
 # Previously prdrmlbbspksh01 and prdrmlbbspkdp01 were listed here, but those are now
 # reachable via PAS port 10100 (set in inventory as pas_port: 10100) - not manual-only.
 MANUAL_ONLY_IDENTITIES: dict[str, tuple[Identity, ...]] = {}
@@ -487,3 +487,53 @@ def get_role_sequences(
     if role == NodeRole.SEARCH_HEAD_STRETCHED:
         return search_head_stretched_sequences()
     return ROLE_SEQUENCES[role]()
+
+
+# Plain-language "why" per action name - shown as hover help in the GUI and on the
+# terminal's manual-confirmation prompt. (Was the manual guide's _GUIDE_DESCRIPTIONS
+# before 0.2 removed that mode.)
+ACTION_DESCRIPTIONS: dict[str, str] = {
+    "stop_splunk": "Stop the Splunk process cleanly before the OS is patched.",
+    "start_splunk": "Start Splunk again now that the OS has been patched.",
+    "disable_boot_start": (
+        "Unregister Splunk from systemd boot so the patch reboot comes back up without Splunk."
+    ),
+    "enable_boot_start": (
+        "Re-register Splunk with systemd. This regenerates the unit file from a template, but "
+        "the systemd override drop-in holds the customizations so nothing is lost."
+    ),
+    "daemon_reload": "Make systemd re-read the regenerated unit file.",
+    "clean_kvstore": (
+        "Clear the local KV store so it resyncs cleanly from the cluster - done while Splunk "
+        "is still down, before starting it back up."
+    ),
+    "backup_crontab": (
+        f"Save the splunk user's crontab to {CRONTAB_BACKUP} BEFORE it gets "
+        "deleted - it is restored from this file after patching."
+    ),
+    "disable_crontab": (
+        "Delete the splunk user's crontab so no scheduled jobs fire mid-patching. The "
+        "crontab command is aliased to 'crontab -i': answer 'yes' at the confirmation."
+    ),
+    "enable_crontab": f"Restore the crontab from the {CRONTAB_BACKUP} copy.",
+    "wait_for_scheduling_resumed": (
+        "Wait until this search head is running scheduled searches again - the proof that it "
+        "rejoined the cluster and the captain delegates work to it."
+    ),
+    "transfer_captain_static": (
+        "Pin the stretched cluster's captain to a member on the site that is NOT patched this "
+        "wave, so the captaincy never moves while members restart."
+    ),
+    "revert_captain_dynamic": (
+        "Give the stretched cluster back its normal captain election once the whole activity is done."
+    ),
+    "check_shc_sync": (
+        "Catch a search head that came back outside the cluster (out of sync, or never "
+        "re-registered with the captain) before the activity is closed - a restart does "
+        "not fix that, a resync does."
+    ),
+    "confirm_external_dependencies": (
+        "Another team's step must be finished before this one starts - confirm it is."
+    ),
+    "send_mail": "Tell the wave coordinators this step is done.",
+}

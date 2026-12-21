@@ -1,25 +1,17 @@
-"""Prompts once at startup for the username/password used to build PAS login strings and
-the later 'sudo su' step. Held in memory only - never written to disk or logged (except
-by ensure_env_credentials_complete(), which explicitly writes newly-entered values back
-into .env itself - that's the point of that one).
+"""Credentials, read from the environment or the project's .env (gitignored):
 
-If AP_USERNAME and AP_PASSWORD are set in the environment (or in a .env file at the
-project root), they are used without prompting.
+  AP_USERNAME / AP_PASSWORD               the PAS login, also used for the 'su' step
+  SPLUNK_API_USER / SPLUNK_API_PASSWORD   Splunk admin, for `splunk ... -auth` (pretest,
+                                          scheduler wait, captain transfer/revert, sync check)
+  STREAMSETS_API_USER / _PASSWORD         prdmilbbspkfw02's pipeline stop/start
 
-Also loads (optional) Splunk REST API credentials - consumed by preflight.py's pretest
-and SCHEDULER_WAIT - via SPLUNK_API_TOKEN or SPLUNK_API_USER/SPLUNK_API_PASSWORD, and
-StreamSets Data Collector REST API credentials for prdmilbbspkfw02's pipeline
-stop/start automation via STREAMSETS_API_USER/STREAMSETS_API_PASSWORD. Never hardcode
-these values; type/store them only via .env (gitignored).
-
-Terminal input for all of these is never masked (operator's explicit preference,
-2026-09-24 - see TODO.md): easier to verify what was typed/pasted than a blind
-getpass() prompt, and .env itself already isn't visible to anyone without shell access
-to this machine."""
+Never hardcode these values and never log them (every credentials class redacts its
+repr). This module only reads and writes .env; asking the operator is the front end's
+job: ui/terminal.py prompts in the console, the GUI's Settings tab is a form. Both save
+through save_env_values()."""
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,11 +27,9 @@ class Credentials:
 
 @dataclass(frozen=True)
 class SplunkApiCredentials:
-    """Splunk REST API auth - a token (preferred) or username/password.
-
-    Not currently used by any action; reserved for future automations (captain
-    transfer, cluster status checks) called out in TODO.md.
-    """
+    """Splunk admin credentials. Everything that consumes them runs `splunk ... -auth
+    user:password` over SSH, so username + password are what count; a bare token is
+    loaded but no command path uses it."""
 
     token: str | None = None
     username: str | None = None
@@ -79,26 +69,24 @@ class StreamSetsApiCredentials:
         return bool(self.username and self.password)
 
 
-def _load_dotenv() -> None:
+def load_env(override: bool = False) -> None:
+    """Load .env (current directory) into os.environ. override=True lets the file win
+    over values already in the environment - used after the GUI saved new ones."""
     try:
         from dotenv import load_dotenv  # type: ignore[import]
-        load_dotenv()
+        load_dotenv(override=override)
     except ImportError:
         pass
 
 
-def prompt_credentials() -> Credentials:
-    _load_dotenv()
+def pas_credentials_from_env() -> Credentials | None:
+    """The PAS login from AP_USERNAME/AP_PASSWORD, or None when either is missing."""
+    load_env()
     username = os.environ.get("AP_USERNAME", "").strip()
     password = os.environ.get("AP_PASSWORD", "")
     if username and password:
-        print(f"Using credentials from environment (AP_USERNAME={username!r}).")
         return Credentials(username=username, password=password)
-    if not username:
-        username = input("Username: ").strip()
-    if not password:
-        password = input("Password: ")  # not masked - operator's explicit preference
-    return Credentials(username=username, password=password)
+    return None
 
 
 def load_splunk_api_credentials() -> SplunkApiCredentials | None:
@@ -107,7 +95,7 @@ def load_splunk_api_credentials() -> SplunkApiCredentials | None:
     Returns None (never prompts) if neither a token nor a username+password pair is
     set - callers should treat that as "the feature needing these isn't available yet".
     """
-    _load_dotenv()
+    load_env()
     token = os.environ.get("SPLUNK_API_TOKEN", "").strip() or None
     username = os.environ.get("SPLUNK_API_USER", "").strip() or None
     password = os.environ.get("SPLUNK_API_PASSWORD", "") or None
@@ -120,7 +108,7 @@ def load_streamsets_api_credentials() -> StreamSetsApiCredentials | None:
     if configured. Returns None (never prompts) if username+password aren't both set -
     callers should treat that as "the feature needing these isn't available yet",
     same convention as load_splunk_api_credentials."""
-    _load_dotenv()
+    load_env()
     username = os.environ.get("STREAMSETS_API_USER", "").strip() or None
     password = os.environ.get("STREAMSETS_API_PASSWORD", "") or None
     creds = StreamSetsApiCredentials(username=username, password=password)
@@ -141,79 +129,66 @@ ENV_CREDENTIAL_FIELDS: tuple[str, ...] = (
     "STREAMSETS_API_PASSWORD",
 )
 
-# Per-field guidance shown alongside the prompt - AP_USERNAME has no sensible default
-# (it's the operator's own PAS/Splunk login), so it just gets a hint; SPLUNK_API_USER
-# is virtually always the Splunk admin account in this environment, so it gets both a
-# hint and a default that blank input accepts (shown in the prompt as `[admin]`, the
-# portable terminal-prompt equivalent of pre-filling the field - an actual editable
-# pre-fill would need the readline module, which isn't available on native Windows and
-# this tool is kept Windows-native, see CLAUDE.md).
-_FIELD_HINTS: dict[str, str] = {
+# Per-field guidance for whoever asks the operator (terminal prompt, GUI form) -
+# AP_USERNAME has no sensible default (it's the operator's own PAS/Splunk login), so it
+# just gets a hint; SPLUNK_API_USER is virtually always the Splunk admin account here,
+# so it gets both a hint and a default that blank input accepts.
+FIELD_HINTS: dict[str, str] = {
     "AP_USERNAME": "use your own Splunk login - the same credentials you use day to day",
     "SPLUNK_API_USER": "use the Splunk admin account",
 }
-_FIELD_DEFAULTS: dict[str, str] = {
+FIELD_DEFAULTS: dict[str, str] = {
     "SPLUNK_API_USER": "admin",
 }
 
 
-def _prompt_text(name: str) -> str:
-    hint = _FIELD_HINTS.get(name)
-    default = _FIELD_DEFAULTS.get(name)
-    suffix = f" [{default}]" if default else ""
-    prefix = f" ({hint})" if hint else ""
-    return f"  {name}{prefix}{suffix}: "
+def is_secret_field(name: str) -> bool:
+    return "PASSWORD" in name or "TOKEN" in name
 
 
-def ensure_env_credentials_complete(env_path: str | Path = ".env") -> None:
-    """Checks .env for every field in ENV_CREDENTIAL_FIELDS and interactively prompts
-    for any that are missing or blank, then writes the answers back into .env so
-    future runs don't ask again - called once, early in cli.py:cmd_run, before any
-    plan/Excel work. .env is meant to be a stable, complete local config (unlike the
-    wave Excel, which changes every run), so this gets it there up front instead of
-    letting each feature independently discover a gap and silently degrade.
+def missing_env_fields() -> list[str]:
+    """The ENV_CREDENTIAL_FIELDS that are unset or blank, in their canonical order."""
+    load_env()
+    return [name for name in ENV_CREDENTIAL_FIELDS if not os.environ.get(name, "").strip()]
 
-    Blank input is accepted (Enter to skip) for a field with no default in
-    _FIELD_DEFAULTS - AP_USERNAME/AP_PASSWORD are the only fields this tool can't
-    actually run without, but that's still left to the existing
-    prompt_credentials()/load_*_credentials() fallback behavior to enforce, not
-    duplicated here. A field with a default (currently just SPLUNK_API_USER, defaulting
-    to "admin") uses that default instead of being left blank when the operator just
-    hits Enter."""
-    _load_dotenv()
-    env_path = Path(env_path)
 
-    missing = [name for name in ENV_CREDENTIAL_FIELDS if not os.environ.get(name, "").strip()]
-    if not missing:
+def env_field_status() -> list[dict]:
+    """For a settings form: every field with whether it is set, its hint and default,
+    and its current value for non-secret fields only - secrets are never returned."""
+    load_env()
+    rows = []
+    for name in ENV_CREDENTIAL_FIELDS:
+        value = os.environ.get(name, "").strip()
+        secret = is_secret_field(name)
+        rows.append({
+            "name": name,
+            "set": bool(value),
+            "secret": secret,
+            "value": None if secret else value,
+            "hint": FIELD_HINTS.get(name),
+            "default": FIELD_DEFAULTS.get(name),
+        })
+    return rows
+
+
+def save_env_values(values: dict[str, str], env_path: str | Path = ".env") -> None:
+    """Write `values` into .env (see write_env_values) and into this process's
+    environment, so the running tool uses them straight away. Only known fields."""
+    unknown = set(values) - set(ENV_CREDENTIAL_FIELDS)
+    if unknown:
+        raise ValueError(f"not a credential field: {', '.join(sorted(unknown))}")
+    if not values:
         return
-
-    if not sys.stdin.isatty():
-        # No operator to prompt (piped/non-interactive stdin) - skip rather than
-        # crash with EOFError once input() runs out of data. Callers already degrade
-        # gracefully when these stay unset (prompt_credentials()/load_*_credentials()).
-        return
-
-    print(f"\n.env is missing: {', '.join(missing)}")
-    print("Enter them now - saved to .env so this isn't asked again (blank to skip one):")
-    answers: dict[str, str] = {}
-    for name in missing:
-        raw = input(_prompt_text(name)).strip()
-        value = raw or _FIELD_DEFAULTS.get(name, "")
-        if value:
-            answers[name] = value
-            os.environ[name] = value
-
-    if answers:
-        _write_env_values(env_path, answers)
-        print(f".env updated ({', '.join(answers)}).\n")
+    write_env_values(Path(env_path), values)
+    os.environ.update(values)
 
 
-def _write_env_values(env_path: Path, values: dict[str, str]) -> None:
+def write_env_values(env_path: Path, values: dict[str, str]) -> None:
     """Updates env_path in place: replaces the value on any existing `KEY=...` line
     for a key in `values`, appends a line for any key not already present, and
     leaves every other line (comments, blank lines, unrelated keys) untouched. If
     env_path doesn't exist yet, starts from .env.example's structure (so comments
-    survive) if that's found, or from nothing otherwise."""
+    survive) if that's found, or from nothing otherwise. chmod 600 afterwards."""
     if env_path.exists():
         lines = env_path.read_text().splitlines()
     else:
