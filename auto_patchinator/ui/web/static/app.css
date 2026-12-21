@@ -256,6 +256,7 @@ input:focus, select:focus { border-color: var(--dry); }
 .inline-status { font-size: 14px; color: var(--ink-2); }
 .inline-status.error { color: var(--stop); }
 .inline-status.ok { color: var(--go); }
+.inline-status.warning { color: var(--wait); }
 
 /* ------------------------------------------------------------------- notes -- */
 

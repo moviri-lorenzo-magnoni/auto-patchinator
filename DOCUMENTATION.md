@@ -758,7 +758,11 @@ never masked (see [§4.2](#42-credentials-env)).
   response carries a strict Content-Security-Policy (`'self'` only, no inline script, no
   framing) plus `nosniff`, `no-referrer` and `no-store`. No API docs are served.
 - **One activity at a time:** a wave run, a health check or a connectivity check runs
-  in a background thread; starting a second one gets `409`.
+  in a background thread; starting a second one gets `409`. `POST /api/run/stop` stops a
+  wave; `POST /api/check/stop` stops a check, through the `stop` event that
+  `run_health_check()` and `run_connectivity_check()` take (`CheckContext.stop` and
+  `check_connectivity(should_stop=...)` underneath): no new host or check starts.
+  Ctrl+C on the server sets the same event.
 - **Events:** every event goes into a numbered, in-memory `EventLog`; the page follows it
   over server-sent events (`GET /api/events`) and, after a reload or a dropped
   connection, asks for everything after the last number it saw (`Last-Event-ID`), so it
@@ -1185,9 +1189,14 @@ pushing `N` higher than 3 on a live wave.
 
 The **Health check** and **Connectivity** tabs run the same checks as `health-check` and
 `check-connectivity` (choose the group, or the identity and the hosts) and show the
-results as a table, plus the health-check report. Only one activity runs at a time: a
-wave, a health check or a connectivity check; the others can't start until it has
-finished (their buttons are disabled).
+results as a table, plus the health-check report. **Stop after the checks in flight**
+(one click: the checks only read) starts no new host or check; the ones in flight finish,
+since an SSH command is never cut off. A stopped connectivity check lists the hosts it
+did not reach as SKIP (*not checked: stopped*). A stopped health check lists the checks
+it did not start as *not run: stopped* and writes its report anyway, with `-stopped` in
+the file name. Only one activity runs at a time: a wave, a health check or a
+connectivity check; the others can't start until it has finished (their buttons are
+disabled).
 
 ### Failures
 

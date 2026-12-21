@@ -258,6 +258,40 @@ def test_the_checks_need_the_pas_login_and_valid_choices(client, monkeypatch):
     assert client.post("/api/connectivity", json={"identity": "admin"}).status_code == 400
 
 
+def test_a_check_can_be_stopped_and_says_so(client, monkeypatch):
+    """The Stop of the health and connectivity tabs: the check is told to start nothing
+    new (it finishes what is in flight) and its result says it was stopped. The check
+    itself is faked here: the real one needs the PAS gateway."""
+    from auto_patchinator.ui.web import server
+
+    seen = {}
+
+    def fake_check(inventory, credentials, emit, *, stop, **kwargs):
+        seen["stop"] = stop
+        assert stop.wait(5), "the check was never told to stop"
+        return []
+
+    monkeypatch.setattr(server, "run_connectivity_check", fake_check)
+    monkeypatch.setenv("AP_USERNAME", "lmm")
+    monkeypatch.setenv("AP_PASSWORD", "pw")
+    assert client.post("/api/check/stop").status_code == 409  # nothing running
+    assert client.post("/api/connectivity", json={"identity": "splunk"}).status_code == 200
+    response = client.post("/api/check/stop")
+    assert response.status_code == 200 and response.json()["activity"]["stopping"] is True
+    state = _wait_for(client, lambda s: s["activity"]["status"] != "running")
+    assert state["activity"]["status"] == "done"
+    assert state["activity"]["result"] == {"stopped": True, "ok": 0, "fail": 0, "skip": 0}
+    texts = [e.get("text", "") for e in _events(client)]
+    assert sum("Stop requested" in t for t in texts) == 1
+
+
+def test_the_check_stop_does_not_stop_a_run(client):
+    _start_dry_run(client)
+    _wait_for(client, lambda s: s["questions"])
+    assert client.post("/api/check/stop").status_code == 409
+    assert client.get("/api/state").json()["activity"]["status"] == "running"
+
+
 def test_stop_answers_the_open_question_and_keeps_the_progress(client, tmp_path):
     _start_dry_run(client)
     _wait_for(client, lambda s: s["questions"])

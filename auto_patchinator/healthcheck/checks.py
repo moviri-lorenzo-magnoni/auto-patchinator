@@ -19,13 +19,14 @@ Adding a new check for an existing group is exactly one line: append to that gro
 from __future__ import annotations
 
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from auto_patchinator.actions.sequences import NodeRole, splunk_bin_for
 from auto_patchinator.actions.types import Identity
 from auto_patchinator.config.inventory import Inventory
-from auto_patchinator.executor.connectivity import STATUS_OK, check_connectivity
+from auto_patchinator.executor.connectivity import STATUS_OK, STOPPED_DETAIL, check_connectivity
 from auto_patchinator.executor.credentials import Credentials, SplunkApiCredentials
 from auto_patchinator.executor.splunk_cli import (
     find_member,
@@ -60,6 +61,10 @@ class CheckContext:
     gateway_port: int
     splunk_api_credentials: SplunkApiCredentials | None
     max_parallel_hosts: int = 3
+    stop: threading.Event | None = None  # set by the GUI's Stop: no new check or host starts
+
+    def stopped(self) -> bool:
+        return self.stop is not None and self.stop.is_set()
 
 
 def _run_splunk_command(ctx: CheckContext, hostname: str, command_suffix: str) -> str:
@@ -113,14 +118,17 @@ def _run_per_host(ctx: CheckContext, hostnames: list[str], fn) -> list[CheckResu
     check_connectivity. A live `--group search-heads` run across the full fleet (13
     hosts) was fully sequential before this and took several minutes - found live,
     2026-10-28."""
+    def run(hostname: str) -> CheckResult | None:
+        return None if ctx.stopped() else fn(hostname)  # after a stop: host not checked, left out
+
     if ctx.max_parallel_hosts <= 1 or len(hostnames) <= 1:
-        return [fn(hostname) for hostname in hostnames]
+        return [r for r in (run(hostname) for hostname in hostnames) if r is not None]
     ordered: list[CheckResult | None] = [None] * len(hostnames)
     with ThreadPoolExecutor(max_workers=ctx.max_parallel_hosts) as pool:
-        futures = {pool.submit(fn, hostname): index for index, hostname in enumerate(hostnames)}
+        futures = {pool.submit(run, hostname): index for index, hostname in enumerate(hostnames)}
         for future, index in futures.items():
             ordered[index] = future.result()
-    return ordered
+    return [r for r in ordered if r is not None]
 
 
 # ---------------------------------------------------------------------------
@@ -317,10 +325,11 @@ def _fw_up_check(ctx: CheckContext) -> list[CheckResult]:
     host_items = [(h, ctx.inventory.get(h)) for h in hostnames]
     conn_results = check_connectivity(
         host_items, [Identity.SPLUNK], ctx.credentials, ctx.gateway_host, ctx.gateway_port,
-        ctx.inventory, max_workers=ctx.max_parallel_hosts,
+        ctx.inventory, max_workers=ctx.max_parallel_hosts, should_stop=ctx.stopped,
     )
     return [
-        CheckResult(GROUP_FORWARDERS, "up", r.hostname, r.status == STATUS_OK, r.detail)
+        CheckResult(GROUP_FORWARDERS, "up", r.hostname,
+                    None if r.detail == STOPPED_DETAIL else r.status == STATUS_OK, r.detail)
         for r in conn_results
     ]
 
@@ -480,11 +489,17 @@ GROUPS: tuple[tuple[str, str, tuple[tuple[str, object], ...]], ...] = (
 )
 
 
-def run_group_checks(ctx: CheckContext, group_checks: tuple[tuple[str, object], ...]) -> list[CheckResult]:
+def run_group_checks(
+    ctx: CheckContext, group_checks: tuple[tuple[str, object], ...], group: str = "",
+) -> list[CheckResult]:
     """Runs every (name, fn) in group_checks and flattens the results - the one
     generic driver every group/check goes through, so a new check never needs its
-    own wiring beyond the registry entry above."""
+    own wiring beyond the registry entry above. After a stop (ctx.stopped()) the
+    checks not started yet are listed as not run (passed=None)."""
     results: list[CheckResult] = []
-    for _name, fn in group_checks:
+    for name, fn in group_checks:
+        if ctx.stopped():
+            results.append(CheckResult(group, name, "-", None, "not run: stopped"))
+            continue
         results += fn(ctx)
     return results

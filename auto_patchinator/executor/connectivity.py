@@ -20,6 +20,7 @@ _ANSI_ESC = re.compile(r'\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07)')
 STATUS_OK = "OK"
 STATUS_FAIL = "FAIL"
 STATUS_SKIP = "SKIP"
+STOPPED_DETAIL = "not checked: stopped"
 
 
 @dataclass(frozen=True)
@@ -52,11 +53,16 @@ def _check_one(
     gateway_host: str | None,
     gateway_port: int,
     inventory: Inventory,
+    should_stop=None,
 ) -> list[ConnectivityResult]:
     """All of one host's identity checks, in order. Only ever called by the one
-    thread handling this host - no shared state touched here."""
+    thread handling this host - no shared state touched here. Once `should_stop()`
+    is true, the identities not yet tried are reported as SKIP (STOPPED_DETAIL)."""
     results = []
     for identity in identities:
+        if should_stop is not None and should_stop():
+            results.append(ConnectivityResult(hostname, identity, STATUS_SKIP, STOPPED_DETAIL))
+            continue
         if host.is_manual_only(identity):
             results.append(ConnectivityResult(hostname, identity, STATUS_SKIP, "manual-only identity"))
             continue
@@ -98,6 +104,7 @@ def check_connectivity(
     inventory: Inventory,
     on_result=None,
     max_workers: int = 1,
+    should_stop=None,
 ) -> list[ConnectivityResult]:
     """Try (host, identity) pairs, in order within each host. `on_result`, if given,
     is called with each ConnectivityResult as soon as it's known - lets a caller
@@ -109,11 +116,14 @@ def check_connectivity(
     defaults to 1 for automatic-mode patching: the PAS/CyberArk gateway's tolerance
     for concurrent sessions from one account isn't established. `on_result` calls
     are serialized regardless of max_workers, so concurrent hosts' printed lines
-    never interleave mid-line."""
+    never interleave mid-line. `should_stop`, if given, is asked before each host
+    and identity: once it returns True nothing new is tried (a stop from the GUI);
+    the checks in flight finish, the rest come back as SKIP."""
     if max_workers <= 1 or len(host_items) <= 1:
         results: list[ConnectivityResult] = []
         for hostname, host in host_items:
-            for result in _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory):
+            for result in _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory,
+                                     should_stop):
                 results.append(result)
                 if on_result:
                     on_result(result)
@@ -122,7 +132,8 @@ def check_connectivity(
     console_lock = threading.Lock()
 
     def check_one_and_report(hostname: str, host: Host) -> list[ConnectivityResult]:
-        host_results = _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory)
+        host_results = _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory,
+                                  should_stop)
         if on_result:
             for result in host_results:
                 with console_lock:

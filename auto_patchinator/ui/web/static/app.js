@@ -628,12 +628,19 @@
     const start = $(`${prefix}-start`);
     start.disabled = busy();
     start.title = busy() && !running ? `A ${KIND_NAMES[S.activity.kind]} is running` : "";
+    const stop = $(`${prefix}-stop`);
+    const stopping = running && !!S.activity.stopping;
+    stop.hidden = !running;
+    stop.disabled = stopping;
+    stop.textContent = stopping ? "Stopping after the checks in flight" : "Stop after the checks in flight";
     const status = $(`${prefix}-status`);
-    if (running) setStatus(status, "Running: results appear as each host answers");
+    if (stopping) setStatus(status, "Stopping: no new host is checked, the ones in flight finish first");
+    else if (running) setStatus(status, "Running: results appear as each host answers");
     else if (mine && c.error) setStatus(status, c.error, "error");
     else if (mine && c.done && c.result) {
       const r = c.result;
-      setStatus(status, `Finished: ${r.ok} OK, ${r.fail} failed, ${r.skip} skipped`, r.fail ? "error" : "ok");
+      const head = r.stopped ? "Stopped before the end" : "Finished";
+      setStatus(status, `${head}: ${r.ok} OK, ${r.fail} failed, ${r.skip} skipped`, r.fail ? "error" : r.stopped ? "warning" : "ok");
     } else if (!busy()) setStatus(status, "");
     $(`${prefix}-results`).replaceChildren(c.items.length ? checksDom(c.items) : "");
     if (prefix === "hc") $("hc-report").replaceChildren(reportDom(c));
@@ -880,6 +887,21 @@
     }
   }
 
+  // Read-only checks: one click stops them (nothing new starts, what is in flight finishes).
+  async function stopCheck(prefix) {
+    if (!S.activity || S.activity.status !== "running") return;
+    S.activity.stopping = true;
+    schedule();
+    try {
+      const res = await api("POST", "/api/check/stop");
+      S.activity = { ...S.activity, ...res.activity };
+    } catch (err) {
+      S.activity.stopping = false;
+      setStatus($(`${prefix}-status`), `Stop failed: ${err.message}`, "error");
+    }
+    schedule();
+  }
+
   let hostsLoaded = false;
   async function loadHosts() {
     if (hostsLoaded) return;
@@ -1063,6 +1085,8 @@
 
     $("hc-start").addEventListener("click", startHealthCheck);
     $("cc-start").addEventListener("click", startConnectivity);
+    $("hc-stop").addEventListener("click", () => stopCheck("hc"));
+    $("cc-stop").addEventListener("click", () => stopCheck("cc"));
     $("cc-all").addEventListener("change", (ev) => { $("cc-hosts").hidden = ev.target.checked; });
     $("settings-form").addEventListener("submit", saveSettings);
 

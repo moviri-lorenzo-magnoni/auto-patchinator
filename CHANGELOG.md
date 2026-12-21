@@ -14,6 +14,9 @@
   theme: it follows the system until **Theme** in the header picks one (remembered in that browser).
   In the run view the question cards sit below the steps, "waiting for you" is violet (amber is kept
   for warnings) and a line joins the dots of a lane's actions, which run one after the other.
+  The step rail names a step's hosts by site and role ("RM SHs (5)", "MI MSO SHs (3)"). The health
+  and connectivity tabs have a Stop button: no new host or check starts, the ones in flight finish
+  (`POST /api/check/stop`; a stopped health-check report gets `-stopped` in its name).
 - The test environment is gone: `inventory/hosts.yaml` lists production only, `--environment` is
   removed, and an inventory that still has an `environments:` block or a host `environment:` key is
   refused instead of silently mixing test hosts into production.

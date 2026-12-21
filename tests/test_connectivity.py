@@ -180,3 +180,30 @@ def test_max_workers_1_stays_single_threaded_by_default(monkeypatch):
     host_items = [(h, inventory.get(h)) for h in outcomes]
     results = check_connectivity(host_items, [Identity.SPLUNK], Credentials("u", "p"), "gw", 22, inventory)
     assert [r.hostname for r in results] == ["h1", "h2"]
+
+
+def test_after_a_stop_no_new_host_is_tried(monkeypatch):
+    from auto_patchinator.executor.connectivity import STOPPED_DETAIL
+
+    outcomes = {f"h{i}": "ok" for i in range(1, 6)}
+    inventory = _inventory(outcomes)
+    stop = threading.Event()
+    connected = []
+
+    def connection(hostname, identity, role, credentials, **kw):
+        connected.append(hostname)
+        stop.set()  # the operator presses Stop while the first host is checked
+        return _FakeConnection(hostname, identity, role, outcomes[hostname])
+
+    monkeypatch.setattr("auto_patchinator.executor.connectivity.SSHConnection", connection)
+    host_items = [(h, inventory.get(h)) for h in outcomes]
+    results = check_connectivity(
+        host_items, [Identity.SPLUNK, Identity.ROOT], Credentials("u", "p"), "gw", 22, inventory,
+        should_stop=stop.is_set,
+    )
+    assert connected == ["h1"]
+    assert [(r.hostname, r.identity, r.status) for r in results][:2] == [
+        ("h1", Identity.SPLUNK, STATUS_OK), ("h1", Identity.ROOT, STATUS_SKIP),
+    ]
+    assert all(r.status == STATUS_SKIP and r.detail == STOPPED_DETAIL for r in results[1:])
+    assert len(results) == 10  # every host and identity is still listed

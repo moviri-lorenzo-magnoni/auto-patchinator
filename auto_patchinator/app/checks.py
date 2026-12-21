@@ -4,6 +4,7 @@ tabs. Results are reported as CheckSection/CheckLine/Message events through `emi
 Both only read: nothing on a node is changed."""
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -37,9 +38,11 @@ def run_connectivity_check(
     identity: str = "splunk",
     hosts: list[str] | None = None,
     max_parallel_hosts: int = 1,
+    stop: threading.Event | None = None,
 ) -> list[ConnectivityResult]:
     """SSH into each host (all of the inventory, or `hosts`) as the chosen identity
-    and confirm the su step lands on the right user."""
+    and confirm the su step lands on the right user. Once `stop` is set no new host
+    is tried; the ones in flight finish and the rest are reported as SKIP."""
     if identity not in IDENTITY_CHOICES:
         raise UserFacingError(f"identity must be one of {', '.join(IDENTITY_CHOICES)}, got {identity!r}")
     identities = [i for i in (Identity.SPLUNK, Identity.ROOT) if identity in (i.value, "all")]
@@ -59,7 +62,10 @@ def run_connectivity_check(
         host_items, identities, credentials, *inventory.pas_gateway_address(), inventory,
         on_result=lambda r: emit(CheckLine(r.hostname, r.status, r.detail, label=r.identity.value)),
         max_workers=max_parallel_hosts,
+        should_stop=stop.is_set if stop is not None else None,
     )
+    if stop is not None and stop.is_set():
+        emit(Message("Stopped: the hosts not reached yet were not checked (SKIP)", "warning"))
     ok = sum(1 for r in results if r.status == STATUS_OK)
     fail = sum(1 for r in results if r.status == STATUS_FAIL)
     skip = sum(1 for r in results if r.status == STATUS_SKIP)
@@ -80,8 +86,11 @@ def run_health_check(
     group: str = "full",
     reports_dir: str = "reports",
     max_parallel_hosts: int = 3,
+    stop: threading.Event | None = None,
 ) -> tuple[list[healthcheck.CheckResult], Path]:
-    """Run one group's checks (or all of them) and write the markdown report."""
+    """Run one group's checks (or all of them) and write the markdown report. Once
+    `stop` is set no new check or host starts; the ones in flight finish, and the
+    report, of what did run, gets "-stopped" in its name."""
     if group not in HEALTHCHECK_CHOICES:
         raise UserFacingError(f"group must be one of {', '.join(HEALTHCHECK_CHOICES)}, got {group!r}")
     selected = (
@@ -96,15 +105,16 @@ def run_health_check(
         gateway_port=gateway_port,
         splunk_api_credentials=splunk_api_credentials,
         max_parallel_hosts=max_parallel_hosts,
+        stop=stop,
     )
 
     all_results: list[healthcheck.CheckResult] = []
-    for _key, display_name, group_checks in selected:
+    for key, display_name, group_checks in selected:
         if not group_checks:
             emit(CheckSection(display_name))
             emit(Message("(no checks registered for this group yet)", "warning"))
             continue
-        results = healthcheck.run_group_checks(ctx, group_checks)
+        results = healthcheck.run_group_checks(ctx, group_checks, key)
         all_results += results
         emit(CheckSection(
             display_name,
@@ -115,10 +125,14 @@ def run_health_check(
             status = {True: "OK", False: "FAIL", None: "SKIP"}[r.passed]
             emit(CheckLine(r.scope, status, r.detail, label=r.check))
 
+    stopped = ctx.stopped()
+    if stopped:
+        emit(Message("Stopped: the checks and hosts not started yet were not checked", "warning"))
     ok = sum(1 for r in all_results if r.passed is True)
     fail = sum(1 for r in all_results if r.passed is False)
     skip = sum(1 for r in all_results if r.passed is None)
     emit(Message(f"{ok} OK  {fail} FAIL  {skip} SKIP", "error" if fail else "success"))
-    report_path = write_healthcheck_report(all_results, f"{group}-{datetime.now():%Y%m%dT%H%M%S}", reports_dir)
+    name = f"{group}-{datetime.now():%Y%m%dT%H%M%S}" + ("-stopped" if stopped else "")
+    report_path = write_healthcheck_report(all_results, name, reports_dir)
     emit(Message(f"Report written to {report_path}"))
     return all_results, report_path

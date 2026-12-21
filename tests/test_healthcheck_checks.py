@@ -386,7 +386,8 @@ def test_shc_kvstore_check_unrecognized_format(inventory, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_fw_up_check_maps_connectivity_results(inventory, monkeypatch):
-    def fake_check_connectivity(host_items, identities, credentials, gateway_host, gateway_port, inv, max_workers):
+    def fake_check_connectivity(host_items, identities, credentials, gateway_host, gateway_port, inv, max_workers,
+                                should_stop=None):
         return [
             ConnectivityResult(hostname=h, identity=identities[0], status=STATUS_OK, detail="whoami=splunk")
             for h, _host in host_items
@@ -399,7 +400,8 @@ def test_fw_up_check_maps_connectivity_results(inventory, monkeypatch):
 
 
 def test_fw_up_check_reports_failures(inventory, monkeypatch):
-    def fake_check_connectivity(host_items, identities, credentials, gateway_host, gateway_port, inv, max_workers):
+    def fake_check_connectivity(host_items, identities, credentials, gateway_host, gateway_port, inv, max_workers,
+                                should_stop=None):
         return [
             ConnectivityResult(hostname=h, identity=identities[0], status=STATUS_FAIL, detail="auth failed")
             for h, _host in host_items
@@ -558,7 +560,76 @@ def test_run_group_checks_flattens_results_in_order():
             hc.CheckResult("g", "b", "scope-b2", None, "detail-b2"),
         ]
 
-    results = hc.run_group_checks(object(), (("a", fn_a), ("b", fn_b)))
+    from auto_patchinator.config.inventory import Inventory
+
+    results = hc.run_group_checks(_ctx(Inventory(hosts={})), (("a", fn_a), ("b", fn_b)))
     assert [(r.check, r.scope) for r in results] == [
         ("a", "scope-a"), ("b", "scope-b1"), ("b", "scope-b2"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Stop (the GUI's Stop button): nothing new starts, what ran is kept
+# ---------------------------------------------------------------------------
+
+def test_after_a_stop_the_checks_not_started_are_listed_as_not_run(inventory):
+    import dataclasses
+    import threading
+
+    stop = threading.Event()
+    ctx = dataclasses.replace(_ctx(inventory), stop=stop)
+    ran = []
+
+    def fn_a(ctx):
+        ran.append("a")
+        stop.set()  # the operator presses Stop while check a runs
+        return [hc.CheckResult("g", "a", "scope-a", True, "detail-a")]
+
+    def fn_b(ctx):
+        ran.append("b")
+        return []
+
+    results = hc.run_group_checks(ctx, (("a", fn_a), ("b", fn_b)), "g")
+    assert ran == ["a"]
+    assert [(r.check, r.scope, r.passed, r.detail) for r in results] == [
+        ("a", "scope-a", True, "detail-a"),
+        ("b", "-", None, "not run: stopped"),
+    ]
+
+
+def test_after_a_stop_no_new_host_is_checked(inventory):
+    import dataclasses
+    import threading
+
+    stop = threading.Event()
+    seen = []
+
+    def check_one(hostname):
+        seen.append(hostname)
+        stop.set()
+        return hc.CheckResult("g", "c", hostname, True, "ok")
+
+    for parallel in (1, 3):  # sequential and pooled: same rule
+        seen.clear()
+        stop.clear()
+        ctx = dataclasses.replace(_ctx(inventory, max_parallel_hosts=parallel), stop=stop)
+        results = hc._run_per_host(ctx, ["h1", "h2", "h3", "h4", "h5"], check_one)
+        assert [r.scope for r in results] == seen  # only hosts that ran, in hostname order
+        assert len(seen) <= parallel  # at most the ones already in flight
+
+
+def test_a_stopped_health_check_writes_a_report_named_stopped(inventory, tmp_path, monkeypatch):
+    import threading
+
+    from auto_patchinator.app.checks import run_health_check
+
+    stop = threading.Event()
+    stop.set()
+    events = []
+    results, report = run_health_check(
+        inventory, Credentials(username="op", password="oppass"), None, events.append,
+        group="search-heads", reports_dir=str(tmp_path), stop=stop,
+    )
+    assert results and all(r.passed is None and r.detail == "not run: stopped" for r in results)
+    assert report.name.endswith("-stopped.md")
+    assert any("Stopped" in getattr(e, "text", "") for e in events)

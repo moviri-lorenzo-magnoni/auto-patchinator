@@ -115,6 +115,7 @@ class Activity:
     stopping: bool = False
     operator: WebOperator | None = None
     session: RunSession | None = None
+    stop_event: threading.Event | None = None  # a health or connectivity check: set by Stop
     thread: threading.Thread | None = None
 
     def to_dict(self) -> dict:
@@ -252,12 +253,14 @@ class _Gui:
         *,
         operator: WebOperator | None = None,
         session: RunSession | None = None,
+        stop_event: threading.Event | None = None,
         intro: tuple[dict, ...] = (),
     ) -> Activity:
         with self._lock:
             self.refuse_if_busy()
             first = self.log.clear()
-            activity = Activity(next(self._ids), kind, params, first, _now(), operator=operator, session=session)
+            activity = Activity(next(self._ids), kind, params, first, _now(), operator=operator, session=session,
+                                stop_event=stop_event)
             self.activity = activity
             self.log.append({"type": "activity", "state": "started", "kind": kind, "activity": activity.id,
                              "params": params, "ts": activity.started_at})
@@ -295,6 +298,8 @@ class _Gui:
             activity.operator.close()
         if activity.session is not None:
             activity.session.request_stop()
+        if activity.stop_event is not None:
+            activity.stop_event.set()
         while activity.thread.is_alive():
             activity.thread.join(0.5)
             if self.server is not None and getattr(self.server, "force_exit", False):
@@ -513,6 +518,20 @@ def create_app(config: GuiConfig) -> FastAPI:
         activity.operator.stop()
         return {"activity": activity.to_dict()}
 
+    @app.post("/api/check/stop")
+    def check_stop():
+        """A health or connectivity check: no new host or check starts, the ones in
+        flight finish (an SSH command is never cut off), the rest are reported as not
+        checked."""
+        activity = gui.activity
+        if activity is None or activity.stop_event is None or activity.status != "running":
+            raise HTTPException(409, "No health or connectivity check is in progress.")
+        if not activity.stopping:
+            activity.stopping = True
+            gui.emit(Message("Stop requested: no new host is checked; the checks in flight finish first.", "warning"))
+        activity.stop_event.set()
+        return {"activity": activity.to_dict()}
+
     @app.post("/api/questions/{question_id}")
     def answer(question_id: int, body: AnswerRequest):
         activity = gui.activity
@@ -536,15 +555,17 @@ def create_app(config: GuiConfig) -> FastAPI:
         gui.refuse_if_busy()
         inventory = gui.inventory()
         splunk_api = load_splunk_api_credentials()
+        stop = threading.Event()
 
         def work() -> dict:
             log_path = setup_run_logging(config.logs_dir, f"health-check-{datetime.now():%Y%m%dT%H%M%S}")
             gui.emit(Message(f"Logging to {log_path}"))
             results, report = run_health_check(
                 inventory, credentials, splunk_api, gui.emit, group=body.group,
-                reports_dir=config.reports_dir, max_parallel_hosts=body.max_parallel_hosts,
+                reports_dir=config.reports_dir, max_parallel_hosts=body.max_parallel_hosts, stop=stop,
             )
             return {
+                "stopped": stop.is_set(),
                 "report_path": str(report),
                 "ok": sum(1 for r in results if r.passed is True),
                 "fail": sum(1 for r in results if r.passed is False),
@@ -552,7 +573,7 @@ def create_app(config: GuiConfig) -> FastAPI:
             }
 
         params = {"group": body.group, "max_parallel_hosts": body.max_parallel_hosts}
-        return {"activity": gui.start("health-check", params, work).to_dict()}
+        return {"activity": gui.start("health-check", params, work, stop_event=stop).to_dict()}
 
     @app.post("/api/connectivity")
     def connectivity(body: ConnectivityRequest):
@@ -561,22 +582,24 @@ def create_app(config: GuiConfig) -> FastAPI:
         credentials = gui.need_pas()
         gui.refuse_if_busy()
         inventory = gui.inventory()
+        stop = threading.Event()
 
         def work() -> dict:
             log_path = setup_run_logging(config.logs_dir, f"check-connectivity-{datetime.now():%Y%m%dT%H%M%S}")
             gui.emit(Message(f"Logging to {log_path}"))
             results = run_connectivity_check(
                 inventory, credentials, gui.emit, identity=body.identity,
-                hosts=body.hosts or None, max_parallel_hosts=body.max_parallel_hosts,
+                hosts=body.hosts or None, max_parallel_hosts=body.max_parallel_hosts, stop=stop,
             )
             return {
+                "stopped": stop.is_set(),
                 "ok": sum(1 for r in results if r.status == "OK"),
                 "fail": sum(1 for r in results if r.status == "FAIL"),
                 "skip": sum(1 for r in results if r.status == "SKIP"),
             }
 
         params = {"identity": body.identity, "hosts": body.hosts or None, "max_parallel_hosts": body.max_parallel_hosts}
-        return {"activity": gui.start("connectivity", params, work).to_dict()}
+        return {"activity": gui.start("connectivity", params, work, stop_event=stop).to_dict()}
 
     # -- following an activity ---------------------------------------------------
 
