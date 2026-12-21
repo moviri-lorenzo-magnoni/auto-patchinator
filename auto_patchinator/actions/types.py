@@ -26,6 +26,12 @@ class ActionKind(str, Enum):
     SHC_SYNC_CHECK = "shc_sync_check"  # read-only: is every stretched SH registered + in sync? else suggest the resync
 
 
+# The parts of the end-of-wave captain revert, in order (a 90 s WAIT sits between the
+# first two): election back on the other members, then on the temporary captain, the
+# bootstrap from it, and the poll that confirms a dynamic captain.
+REVERT_PHASES = ("members", "captain", "bootstrap", "confirm")
+
+
 @dataclass(frozen=True)
 class ExpectStep:
     """One send/expect pair in an interactive command sequence."""
@@ -55,9 +61,9 @@ class Action:
     target_status: str | None = None
     captain_host: str | None = None
     cluster_hostnames: tuple[str, ...] | None = None
-    # CAPTAIN_REVERT only: pause between re-enabling election on the other members and
-    # doing the captain itself + bootstrap (None/0 = no pause)
-    settle_seconds: int | None = None
+    # CAPTAIN_REVERT only: which of its parts this action is (REVERT_PHASES). The revert
+    # is a run of separate actions, so each part has its own state, retry and skip.
+    revert_phase: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind == ActionKind.PLAIN and not self.command:
@@ -83,6 +89,10 @@ class Action:
             raise ValueError(
                 f"action {self.name!r}: {self.kind.value} action requires captain_host, "
                 "cluster_hostnames, and poll_interval_seconds"
+            )
+        if self.kind == ActionKind.CAPTAIN_REVERT and self.revert_phase not in REVERT_PHASES:
+            raise ValueError(
+                f"action {self.name!r}: CAPTAIN_REVERT action requires revert_phase, one of {REVERT_PHASES}"
             )
         if (
             self.kind

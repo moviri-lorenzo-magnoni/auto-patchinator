@@ -519,7 +519,7 @@
         onclick: () => viewStep(st.step),
         onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); viewStep(st.step); } },
       },
-      h("span", { class: "lamp", "aria-hidden": "true" }),
+      inPhase(h("span", { class: "lamp", "aria-hidden": "true" })),
       stationHead(st),
       h("span", { class: "station-hosts", text: hostSummary(st), title: st.hosts.join("\n") || null }),
       );
@@ -620,10 +620,7 @@
         hosts.length ? [
           linkBand("fork"),
           h("div", { class: "branches" }, hosts.map((host) =>
-            h("section", { class: "branch row", "aria-label": `Branch of ${host}`, dataset: { state: branchState(R, st.lanes.get(host)) } },
-              h("h3", { text: host }),
-              list(host),
-            ))),
+            branchRow(R, host, st.lanes.get(host), list(host)))),
           linkBand("merge"),
         ] : null,
         h("div", { class: "trunk post row" },
@@ -640,7 +637,29 @@
     );
   }
 
-  // One host's branch: the state its line is drawn in.
+  // A host's branch. Its line is drawn in pieces, each in how far the host got: the
+  // head (from the fork, under the host's name) in its first action's tone, each action
+  // its own two halves (see app.css), the tail (to the merge) green once it is done.
+  function branchRow(R, host, keys, actions) {
+    const state = branchState(R, keys);
+    const first = keys.length ? R.actions.get(keys[0]) : null;
+    return h("section", {
+      class: "branch row", "aria-label": `Branch of ${host}`,
+      dataset: { state, head: first ? tone(first) : "pending", tail: state === "done" ? "done" : "pending" },
+    },
+      h("div", { class: "head" }, h("h3", { text: host })),
+      actions,
+      h("span", { class: "tail", "aria-hidden": "true" }),
+    );
+  }
+
+  // An action's state as a line colour: done covers success and skipped.
+  function tone(a) {
+    if (a.waiting) return "waiting";
+    return a.status === "success" || a.status === "skipped" ? "done" : a.status;
+  }
+
+  // One host's branch: its overall state (the label's edge).
   function branchState(R, keys) {
     const acts = keys.map((k) => R.actions.get(k));
     if (acts.some((a) => a.waiting)) return "waiting";
@@ -653,42 +672,50 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const LINE_Y = 14;      // a row's line: the middle of its dots, from the row's top
-  const LINK_WIDTH = 64;  // the fan between the trunk and the branches
+  const LINK_WIDTH = 64;  // the narrowest fan between the trunk and the branches
 
   function linkBand(kind) {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("class", `links ${kind}`);
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("focusable", "false");
-    svg.setAttribute("width", String(LINK_WIDTH));
     return svg;
   }
 
   // Moves the trunk to the middle of the first and the last branch, then draws a curve
-  // from it to every branch and back. The grey ones go first, so a coloured branch is
-  // never hidden where the curves leave the trunk.
+  // from it to every branch (in the tone of the branch's head) and back (green once the
+  // branch is done). The fan widens with its spread, so a curve never turns near
+  // vertical. Grey curves go first, so a coloured one is never hidden where they meet.
   function drawLinks(view) {
     const graph = view.querySelector(".graph");
     if (!graph) return;
     const order = { pending: 0, done: 1, running: 2, failed: 3, waiting: 4 };
-    const branches = [...graph.querySelectorAll(".branch")].map((b) => ({ state: b.dataset.state, y: b.offsetTop + LINE_Y }));
+    const branches = [...graph.querySelectorAll(".branch")].map((b) => ({ ...b.dataset, y: b.offsetTop + LINE_Y }));
     const centre = branches.length ? (branches[0].y + branches[branches.length - 1].y) / 2 : LINE_Y;
     for (const trunk of graph.querySelectorAll(".trunk")) trunk.style.marginTop = `${centre - LINE_Y}px`;
-    branches.sort((a, b) => order[a.state] - order[b.state]);
-    const H = graph.offsetHeight, W = LINK_WIDTH, mid = W / 2;
+    const spread = Math.max(0, ...branches.map((b) => Math.abs(b.y - centre)));
+    const H = graph.offsetHeight, W = Math.round(Math.min(200, Math.max(LINK_WIDTH, spread * 0.45))), mid = W / 2;
     for (const band of graph.querySelectorAll("svg.links")) {
       const fork = band.classList.contains("fork");
+      const toneOf = (b) => (fork ? b.head : b.tail);
+      band.setAttribute("width", String(W));
       band.setAttribute("height", String(H));
       band.setAttribute("viewBox", `0 0 ${W} ${H}`);
-      band.replaceChildren(...branches.map(({ state, y }) => {
+      band.replaceChildren(...[...branches].sort((a, b) => order[toneOf(a)] - order[toneOf(b)]).map((b) => {
         const path = document.createElementNS(SVG_NS, "path");
         path.setAttribute("d", fork
-          ? `M 0 ${centre} C ${mid} ${centre} ${mid} ${y} ${W} ${y}`
-          : `M 0 ${y} C ${mid} ${y} ${mid} ${centre} ${W} ${centre}`);
-        path.setAttribute("class", `curve ${state}`);
+          ? `M 0 ${centre} C ${mid} ${centre} ${mid} ${b.y} ${W} ${b.y}`
+          : `M 0 ${b.y} C ${mid} ${b.y} ${mid} ${centre} ${W} ${centre}`);
+        path.setAttribute("class", `curve ${toneOf(b)}`);
         return path;
       }));
     }
+  }
+
+  const BLINK_MS = 1200; // app.css @keyframes blink, animation duration
+  function inPhase(el) {
+    el.style.animationDelay = `-${Date.now() % BLINK_MS}ms`;
+    return el;
   }
 
   const laneRank = (scope) => (scope === "__pre_group__" ? 0 : scope === "__post_group__" ? 2 : 1);
@@ -716,7 +743,7 @@
       onclick: open,
       onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } },
     },
-      byHand ? h("span", { class: "glyph hand", "aria-hidden": "true" }, icon("hand")) : h("span", { class: "glyph", "aria-hidden": "true" }),
+      inPhase(byHand ? h("span", { class: "glyph hand", "aria-hidden": "true" }, icon("hand")) : h("span", { class: "glyph", "aria-hidden": "true" })),
       name,
       meta,
       a.progress && a.progress.length

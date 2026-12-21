@@ -1,5 +1,5 @@
 """Tests for CAPTAIN_TRANSFER (captain_transfer_static) and CAPTAIN_REVERT
-(captain_revert_dynamic) - setting/reverting a static SH-cluster captain across the
+(captain_revert_actions) - setting/reverting a static SH-cluster captain across the
 whole cluster (both sites), not just this wave's own hosts. No real SSH.
 
 CAPTAIN = "shx01" (a real fixture host, milano). OTHER_MEMBERS use dp01/fw01 as
@@ -12,7 +12,8 @@ plain stand-in member.
 """
 import threading
 
-from auto_patchinator.actions.sequences import captain_revert_dynamic, captain_transfer_static
+from auto_patchinator.actions.sequences import captain_revert_actions, captain_transfer_static
+from auto_patchinator.actions.types import ActionKind
 from auto_patchinator.executor.credentials import SplunkApiCredentials
 from auto_patchinator.executor.ssh import CommandResult
 from auto_patchinator.runner.engine import RunEngine, is_forced_manual
@@ -43,12 +44,32 @@ def _transfer_action(poll_interval=0, timeout=5):
     return action
 
 
-def _revert_action(poll_interval=0, timeout=5, settle=0):
-    action = captain_revert_dynamic(CAPTAIN, CLUSTER)
-    object.__setattr__(action, "poll_interval_seconds", poll_interval)
-    object.__setattr__(action, "timeout_seconds", timeout)
-    object.__setattr__(action, "settle_seconds", settle)   # real default is 90s: keep tests fast
-    return action
+def _revert_actions(poll_interval=0, timeout=5, settle=0):
+    """The revert's parts in order; the 90 s settle WAIT is cut to `settle` (tests stay fast)."""
+    actions = captain_revert_actions(CAPTAIN, CLUSTER)
+    for action in actions:
+        if action.kind == ActionKind.WAIT:
+            object.__setattr__(action, "wait_seconds", settle)
+        else:
+            object.__setattr__(action, "poll_interval_seconds", poll_interval)
+            object.__setattr__(action, "timeout_seconds", timeout)
+    return actions
+
+
+def _revert_action(phase="members", **kw):
+    return next(a for a in _revert_actions(**kw) if a.revert_phase == phase)
+
+
+def _run_revert(ctrl, **kw):
+    """Runs the parts in order like a wave does, stopping at the first failure (in a
+    wave the operator then gets the failure menu). Returns {name: ActionState}."""
+    states = {}
+    for action in _revert_actions(**kw):
+        state = states[action.name] = ActionState(name=action.name)
+        ctrl.execute_action("__post_group__", action, state)
+        if state.status != ActionStatus.SUCCESS:
+            break
+    return states
 
 
 def test_is_forced_manual_without_splunk_api_credentials(inventory):
@@ -227,38 +248,44 @@ def test_transfer_dry_run_never_connects(inventory):
 # CAPTAIN_REVERT
 # ---------------------------------------------------------------------------
 
+def test_the_revert_is_five_actions_in_order(monkeypatch):
+    from auto_patchinator.actions import sequences
+    from tests.conftest import REAL_REVERT_SETTLE_SECONDS
+
+    monkeypatch.setattr(sequences, "CAPTAIN_REVERT_SETTLE_SECONDS", REAL_REVERT_SETTLE_SECONDS)
+    actions = captain_revert_actions(CAPTAIN, CLUSTER)
+    assert [a.name for a in actions] == [
+        "revert_election_members", "wait_for_members_to_settle", "revert_election_captain",
+        "bootstrap_captain", "confirm_dynamic_captain",
+    ]
+    assert actions[1].kind == ActionKind.WAIT and actions[1].wait_seconds == 90
+    assert all(a.captain_host == CAPTAIN and a.cluster_hostnames == CLUSTER for a in actions if a.kind != ActionKind.WAIT)
+
+
+def test_a_one_member_cluster_has_no_members_part_and_no_settle():
+    names = [a.name for a in captain_revert_actions(CAPTAIN, (CAPTAIN,))]
+    assert names == ["revert_election_captain", "bootstrap_captain", "confirm_dynamic_captain"]
+
+
 def test_revert_success_on_first_poll(inventory):
     log = _CallLog()
-    factory = _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])
-    ctrl = _engine(inventory, factory)
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
+    states = _run_revert(_engine(inventory, _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])))
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.SUCCESS
+    assert [s.status for s in states.values()] == [ActionStatus.SUCCESS] * 5
     for host in OTHER_MEMBERS + (CAPTAIN,):
         election_calls = [c for c in log.calls if c[0] == host and c[1] == "run_plain_with_secret"]
         assert any("election true" in c[2] and f"https://{host}." in c[2] for c in election_calls), host
     bootstrap_calls = [c for c in log.calls if c[0] == CAPTAIN and c[1] == "run_plain_with_secret"]
     assert any("bootstrap" in c[2] for c in bootstrap_calls)
-
-
-def test_revert_action_defaults_to_a_90s_settle_pause():
-    assert captain_revert_dynamic(CAPTAIN, CLUSTER).settle_seconds == 90
+    assert "confirmed" in states["confirm_dynamic_captain"].output
 
 
 def test_revert_pauses_between_the_other_members_and_the_captain(inventory, monkeypatch):
     log = _CallLog()
     monkeypatch.setattr("auto_patchinator.runner.engine.time.sleep", lambda s: log.add("__settle__", "sleep", s))
-    factory = _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])
-    ctrl = _engine(inventory, factory)
-    action = _revert_action(settle=90)
-    action_state = ActionState(name=action.name)
+    states = _run_revert(_engine(inventory, _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])), settle=90)
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.SUCCESS
+    assert states["confirm_dynamic_captain"].status == ActionStatus.SUCCESS
     sleeps = [i for i, c in enumerate(log.calls) if c[0] == "__settle__"]
     assert len(sleeps) == 1 and log.calls[sleeps[0]][2] == 90
     # every other member's election call happened BEFORE the pause...
@@ -272,89 +299,59 @@ def test_revert_pauses_between_the_other_members_and_the_captain(inventory, monk
     assert captain_first > sleeps[0]
 
 
-def test_revert_does_not_pause_when_a_member_failed(inventory, monkeypatch):
+def test_revert_members_part_fails_when_a_member_fails(inventory):
     log = _CallLog()
-    monkeypatch.setattr("auto_patchinator.runner.engine.time.sleep", lambda s: log.add("__settle__", "sleep", s))
-    factory = _make_factory(log, fail_hosts={"fw01"})
-    ctrl = _engine(inventory, factory)
-    action = _revert_action(settle=90)
-    action_state = ActionState(name=action.name)
+    state = ActionState(name="revert_election_members")
+    _engine(inventory, _make_factory(log, fail_hosts={"fw01"})).execute_action("__post_group__", _revert_action("members"), state)
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.FAILED
-    assert "__settle__" not in log.hostnames_touched()
+    assert state.status == ActionStatus.FAILED
+    assert "fw01" in state.error
+    assert CAPTAIN not in log.hostnames_touched()  # the members part never touches the captain
 
 
-def test_revert_fails_when_a_member_fails(inventory):
+def test_a_retry_of_the_bootstrap_does_not_redo_the_members(inventory):
+    """The point of the split: each part is retried on its own."""
     log = _CallLog()
-    factory = _make_factory(log, fail_hosts={"fw01"})
-    ctrl = _engine(inventory, factory)
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
+    ctrl = _engine(inventory, _make_factory(log, fail_bootstrap=True))
+    state = ActionState(name="bootstrap_captain")
+    ctrl.execute_action("__post_group__", _revert_action("bootstrap"), state)
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.FAILED
-    assert "fw01" in action_state.error
-    # never even connected to the captain - fails before touching it or bootstrapping
-    assert CAPTAIN not in log.hostnames_touched()
+    assert state.status == ActionStatus.FAILED and "bootstrap" in state.error.lower()
+    assert log.hostnames_touched() == {CAPTAIN}
+    sent = [c[2] for c in log.calls if c[1] == "run_plain_with_secret"]
+    assert len(sent) == 1 and "bootstrap shcluster-captain" in sent[0]
 
 
 def test_revert_fails_when_captains_own_election_true_fails(inventory):
     log = _CallLog()
-    factory = _make_factory(log, fail_hosts={CAPTAIN})
-    ctrl = _engine(inventory, factory)
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
+    states = _run_revert(_engine(inventory, _make_factory(log, fail_hosts={CAPTAIN})))
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.FAILED
-    assert CAPTAIN in action_state.error
+    assert states["revert_election_captain"].status == ActionStatus.FAILED
+    assert CAPTAIN in states["revert_election_captain"].error
+    assert "bootstrap_captain" not in states
     assert not any("bootstrap" in c[2] for c in log.calls if c[1] == "run_plain_with_secret")
-
-
-def test_revert_fails_when_bootstrap_fails(inventory):
-    log = _CallLog()
-    factory = _make_factory(log, fail_bootstrap=True)
-    ctrl = _engine(inventory, factory)
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
-
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.FAILED
-    assert "bootstrap" in action_state.error.lower()
 
 
 def test_revert_bootstrap_command_never_contains_the_literal_password(inventory):
     log = _CallLog()
-    factory = _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])
-    ctrl = _engine(inventory, factory)
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
-
-    ctrl.execute_action("__post_group__", action, action_state)
+    _run_revert(_engine(inventory, _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])))
 
     bootstrap_calls = [c for c in log.calls if c[1] == "run_plain_with_secret" and "bootstrap" in c[2]]
     assert bootstrap_calls
     for call in bootstrap_calls:
         assert "hunter2" not in call[2]  # only $AP_SECRET, never the literal password
         assert "$AP_SECRET" in call[2]
+        assert f'-servers_list "https://dp01.sky.local:8089,https://fw01.sky.local:8089,https://shx01.sky.local:8089"' in call[2]
 
 
 def test_revert_times_out_if_never_confirmed(inventory):
     log = _CallLog()
+    state = ActionState(name="confirm_dynamic_captain")
     factory = _make_factory(log, poll_outputs=[STATIC_OUTPUT])  # still static, never dynamic
-    ctrl = _engine(inventory, factory)
-    action = _revert_action(timeout=0)
-    action_state = ActionState(name=action.name)
+    _engine(inventory, factory).execute_action("__post_group__", _revert_action("confirm", timeout=0), state)
 
-    ctrl.execute_action("__post_group__", action, action_state)
-
-    assert action_state.status == ActionStatus.FAILED
-    assert "timed out" in action_state.error
+    assert state.status == ActionStatus.FAILED
+    assert "timed out" in state.error
 
 
 def test_revert_dry_run_never_connects(inventory):
@@ -366,8 +363,6 @@ def test_revert_dry_run_never_connects(inventory):
         exploding_factory, inventory, dry_run=True, splunk_api_credentials=CREDS,
     )
     ctrl._save = lambda: None
-    action = _revert_action()
-    action_state = ActionState(name=action.name)
-    ctrl.execute_action("__post_group__", action, action_state)
-    assert action_state.status == ActionStatus.SUCCESS
-    assert "dry-run" in action_state.output
+    states = _run_revert(ctrl)
+    assert [s.status for s in states.values()] == [ActionStatus.SUCCESS] * 5
+    assert all("dry-run" in s.output for n, s in states.items() if n != "wait_for_members_to_settle")

@@ -305,6 +305,12 @@ input:focus, select:focus { border-color: var(--ink); }
 .station[data-state="done"] .lamp { background: var(--go); border-color: var(--go); }
 .station[data-state="failed"] .lamp { background: var(--stop); border-color: var(--stop); }
 .station[data-state="stopped"] .lamp { background: var(--skip); border-color: var(--skip); }
+/* What is in progress blinks: a running action or one waiting for you, and the lamp of
+   the step they belong to. app.js starts each at the same point of a wall-clock cycle,
+   so the page's redraws never restart it; reduced motion turns it off (end of file). */
+@keyframes blink { 50% { opacity: 0.35; } }
+.station[data-state="running"] .lamp, .station[data-state="waiting"] .lamp,
+.act[data-status="running"] .glyph, .act[data-status="waiting"] .glyph { animation: blink 1.2s ease-in-out infinite; }
 .station-head { display: flex; gap: var(--s3); align-items: baseline; }
 .station-num { font: 600 20px var(--font-sign); min-width: 44px; font-variant-numeric: tabular-nums; }
 /* Stop / Start is what the step does, not how it went: neutral, so red and green keep
@@ -443,14 +449,6 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph-scroll { overflow-x: auto; margin-top: var(--s4); padding-bottom: var(--s2); }
 .graph { position: relative; display: flex; align-items: flex-start; width: max-content; }
 .graph .row { position: relative; display: flex; align-items: flex-start; flex: none; }
-.graph .row::before {
-  content: "";
-  position: absolute; z-index: 1;
-  top: 13px; height: 2px; left: 0; right: 0;
-  background: var(--rule);
-}
-.graph .trunk.pre::before { left: 52px; }    /* from the start lamp */
-.graph .trunk.post::before { right: 52px; }  /* to the end lamp */
 .graph .acts { display: flex; align-items: flex-start; }
 .graph .links { display: block; flex: none; overflow: visible; }
 .graph .curve { fill: none; stroke: var(--rule); stroke-width: 2; }
@@ -462,11 +460,35 @@ input:focus, select:focus { border-color: var(--ink); }
   background: var(--panel);
   border: 1px solid var(--hairline); border-radius: 4px;
 }
-/* a branch's line, curves and label edge in its host's state */
-.graph .branch[data-state="running"]::before { background: var(--dry); }
-.graph .branch[data-state="done"]::before { background: var(--go); }
-.graph .branch[data-state="failed"]::before { background: var(--stop); }
-.graph .branch[data-state="waiting"]::before { background: var(--hand); }
+/* The line, in pieces that each take how far the step got: an action's left half (the
+   way in) its own state once reached, its right half (the way out) green once done; the
+   start lamp's way out once the step started, the end lamp's way in once it is done; a
+   branch's head (under its name) its first action's tone, its tail green once done. */
+.graph .acts > .act::before, .graph .acts > .act::after,   /* beat the box view's row connector */
+.graph .node::before, .graph .node::after,
+.graph .branch .head::before, .graph .branch .tail::before {
+  content: "";
+  position: absolute; z-index: 1;
+  top: 13px; bottom: auto; height: 2px; width: auto;
+  background: var(--rule);
+}
+.graph .acts > .act::before, .graph .node::before { left: 0; right: 50%; }
+.graph .acts > .act::after, .graph .node::after { left: 50%; right: 0; }
+.graph .trunk.pre .node::before, .graph .trunk.post .node::after { content: none; }
+.graph .node { position: relative; }
+.graph .branch .head, .graph .branch .tail { position: relative; }
+.graph .branch .head::before, .graph .branch .tail::before { left: 0; right: 0; }
+.graph .branch .tail { flex: 1 1 auto; min-width: var(--s4); align-self: stretch; }
+.graph .acts > .act[data-status="running"]::before, .graph .branch[data-head="running"] .head::before { background: var(--dry); }
+.graph .acts > .act[data-status="waiting"]::before, .graph .branch[data-head="waiting"] .head::before { background: var(--hand); }
+.graph .acts > .act[data-status="failed"]::before, .graph .branch[data-head="failed"] .head::before { background: var(--stop); }
+.graph .acts > .act[data-status="success"]::before, .graph .acts > .act[data-status="success"]::after,
+.graph .acts > .act[data-status="skipped"]::before, .graph .acts > .act[data-status="skipped"]::after,
+.graph .node[data-state="started"]::after, .graph .node[data-state="done"]::after,
+.graph .node[data-state="done"]::before,
+.graph .branch[data-head="done"] .head::before,
+.graph .branch[data-tail="done"] .tail::before { background: var(--go); }
+.graph .act .glyph, .graph .node .glyph { z-index: 2; }  /* above the line pieces */
 .graph .curve.running { stroke: var(--dry); }
 .graph .curve.done { stroke: var(--go); }
 .graph .curve.failed { stroke: var(--stop); }
@@ -482,7 +504,6 @@ input:focus, select:focus { border-color: var(--ink); }
   margin: 0; padding: var(--s2) var(--s1) 6px;
   text-align: center; font-size: 12px; line-height: 1.3;
 }
-.graph .act::before { content: none; }       /* the row draws one line */
 .graph .act .glyph { margin: 0; flex: none; }
 .graph .act .glyph.hand { margin: -2px 0; }  /* 16 px: centred on the same 14 px */
 .graph .act .name { overflow-wrap: anywhere; }

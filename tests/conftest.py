@@ -10,6 +10,18 @@ from auto_patchinator.actions.sequences import NodeRole
 from auto_patchinator.actions.types import Identity
 from auto_patchinator.config.inventory import Host, Inventory
 from auto_patchinator.plan.excel_parser import RawStep
+from auto_patchinator.actions import sequences
+
+# The real pause between the revert's members and its captain (90 s), kept before the
+# fixture below shortens it for every test.
+REAL_REVERT_SETTLE_SECONDS = sequences.CAPTAIN_REVERT_SETTLE_SECONDS
+
+
+@pytest.fixture(autouse=True)
+def _no_real_revert_settle(monkeypatch):
+    """A plan built in a test ends with the captain revert, whose settle is a plain WAIT:
+    run for real it would sleep 90 s in every whole-plan test."""
+    monkeypatch.setattr(sequences, "CAPTAIN_REVERT_SETTLE_SECONDS", 0)
 
 PLAN_HEADER = ["Step", "Dependancy", "Applicativo", "Nome", "Gruppo_referente",
                "Stato", "Tipo", "StartDate_Prevista", "EndDate_Prevista", "Note"]

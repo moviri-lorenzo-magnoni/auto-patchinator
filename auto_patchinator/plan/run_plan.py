@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from auto_patchinator.actions.sequences import (
     HOST_OVERRIDES,
     NodeRole,
-    captain_revert_dynamic,
+    captain_revert_actions,
     captain_transfer_static,
     get_role_sequences,
     manual_todo,
@@ -192,6 +192,6 @@ def _inject_captain_actions(
         p = result[end_idx]
         result[end_idx] = dataclasses.replace(
             p,
-            post_group_actions=p.post_group_actions + (captain_revert_dynamic(captain_host, cluster_hostnames),),
+            post_group_actions=p.post_group_actions + captain_revert_actions(captain_host, cluster_hostnames),
         )
     return result

@@ -288,28 +288,65 @@ def captain_transfer_static(new_captain_host: str, cluster_hostnames: tuple[str,
     )
 
 
-def captain_revert_dynamic(captain_host: str, cluster_hostnames: tuple[str, ...]) -> Action:
+def captain_revert_actions(captain_host: str, cluster_hostnames: tuple[str, ...]) -> tuple[Action, ...]:
     """Injected once at the very end of the wave (post_group of the LAST step of the
-    plan, after every other start - not right after the last stretched-SH start).
-    Re-enables dynamic election on every member except captain_host (the same host
-    captain_transfer_static set), then on captain_host itself, then bootstraps from
-    captain_host with the full cluster server list so a real election can pick the
-    ongoing captain. The bootstrap step needs Splunk admin API credentials
-    (-auth admin:<password>, sent via run_plain_with_secret - never a literal
-    command) - is_forced_manual routes this to a manual confirmation if they aren't
-    configured."""
-    return Action(
-        name="revert_captain_dynamic",
+    plan, after every other start - not right after the last stretched-SH start), as
+    separate actions so each part has its own state, retry and skip (operator,
+    2026-12-21): re-enable dynamic election on every member except captain_host (the
+    host captain_transfer_static pinned), wait CAPTAIN_REVERT_SETTLE_SECONDS, re-enable
+    it on captain_host itself, bootstrap from captain_host with the full cluster server
+    list so a real election picks the ongoing captain, then poll until a dynamic
+    captain is confirmed. Every command takes -auth (Splunk admin API credentials, sent
+    via run_plain_with_secret - never a literal command); is_forced_manual routes each
+    part to a manual confirmation if they aren't configured, and each note says what to
+    do by hand."""
+    others = [h for h in cluster_hostnames if h != captain_host]
+    common = dict(
         kind=ActionKind.CAPTAIN_REVERT,
         identity=Identity.SPLUNK,
         captain_host=captain_host,
         cluster_hostnames=cluster_hostnames,
         poll_interval_seconds=_CAPTAIN_POLL_INTERVAL_SECONDS,
         timeout_seconds=_CAPTAIN_TIMEOUT_SECONDS,
-        settle_seconds=CAPTAIN_REVERT_SETTLE_SECONDS,
-        note=f"Re-enable dynamic election cluster-wide and bootstrap from {captain_host} "
-             "so a real election can pick the ongoing captain.",
     )
+    actions = []
+    if others:
+        actions += [
+            Action(
+                name="revert_election_members", revert_phase="members",
+                note=f"Re-enable dynamic election on the {len(others)} members other than {captain_host}: "
+                     "as splunk on each, `splunk edit shcluster-config -election true "
+                     "-mgmt_uri https://<that member>.sky.local:8089`.",
+                **common,
+            ),
+            Action(
+                name="wait_for_members_to_settle", kind=ActionKind.WAIT,
+                wait_seconds=CAPTAIN_REVERT_SETTLE_SECONDS,
+                note="the members settle before the captain",
+            ),
+        ]
+    servers = ",".join(f"https://{h}.sky.local:8089" for h in sorted(cluster_hostnames))
+    actions += [
+        Action(
+            name="revert_election_captain", revert_phase="captain",
+            note=f"Re-enable dynamic election on {captain_host} itself: as splunk, `splunk edit "
+                 f"shcluster-config -election true -mgmt_uri https://{captain_host}.sky.local:8089`.",
+            **common,
+        ),
+        Action(
+            name="bootstrap_captain", revert_phase="bootstrap",
+            note=f"Bootstrap from {captain_host} so a real election picks the ongoing captain: as splunk, "
+                 f'`splunk bootstrap shcluster-captain -servers_list "{servers}" -auth <admin>`.',
+            **common,
+        ),
+        Action(
+            name="confirm_dynamic_captain", revert_phase="confirm",
+            note="Confirm the cluster has a dynamic captain again: `splunk show shcluster-status "
+                 "--verbose` reports dynamic_captain : 1.",
+            **common,
+        ),
+    ]
+    return tuple(actions)
 
 
 # A member that just came back can be missing from the captain's list for a few minutes
@@ -524,8 +561,20 @@ ACTION_DESCRIPTIONS: dict[str, str] = {
         "Pin the stretched cluster's captain to a member on the site that is NOT patched this "
         "wave, so the captaincy never moves while members restart."
     ),
-    "revert_captain_dynamic": (
-        "Give the stretched cluster back its normal captain election once the whole activity is done."
+    "revert_election_members": (
+        "First half of giving the stretched cluster back its normal captain election once the whole "
+        "activity is done: every member except the temporary captain takes part in elections again."
+    ),
+    "wait_for_members_to_settle": (
+        "Give the members time to settle before the temporary captain changes too (the revert once "
+        "seemed to fail in its last part without this pause)."
+    ),
+    "revert_election_captain": "The temporary captain takes part in elections again.",
+    "bootstrap_captain": (
+        "Start a real election from the temporary captain, so the cluster picks its ongoing captain."
+    ),
+    "confirm_dynamic_captain": (
+        "Make sure the cluster really has a dynamically elected captain again before the activity is closed."
     ),
     "check_shc_sync": (
         "Catch a search head that came back outside the cluster (out of sync, or never "

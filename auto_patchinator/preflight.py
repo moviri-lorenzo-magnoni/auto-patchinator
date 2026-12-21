@@ -31,7 +31,7 @@ Three layers, each gated on the previous being available:
           the current SHC captain is, and whether election is dynamic or static.
           Static outside of an active wave's captain-transfer window is a red flag -
           most likely a prior wave's captain-transfer was never reverted
-          (revert_captain_dynamic). Stretched cluster only: the simple (MSO)
+          (the end-of-wave revert). Stretched cluster only: the simple (MSO)
           cluster's captain is never touched by a wave, so it is not checked
           (_CAPTAIN_CHECKED_ROLES).
        b. `splunk show kvstore-status --verbose -auth "<user>:<password>"` - this
@@ -40,7 +40,7 @@ Three layers, each gated on the previous being available:
      doesn't work as CLI-level auth for `splunk show` and falls back to an
      interactive login prompt even with a correct user:password, regardless of a
      cached session file being present or not. `-auth` is also what
-     `captain_revert_dynamic`'s existing manual `bootstrap shcluster-captain`
+     `captain_revert_actions`' existing manual `bootstrap shcluster-captain`
      instructions already use (actions/sequences.py) - should have cross-checked
      that before guessing `-u`.
      The admin password is never sent as literal command text - see
@@ -276,7 +276,7 @@ def check_captain(
         hostname, "FAIL",
         f"captain={captain_label}  election=STATIC - dynamic election is disabled. If no wave is "
         "currently mid-patch, this most likely means a prior wave's captain-transfer was never "
-        "reverted (revert_captain_dynamic) - investigate before proceeding.",
+        "reverted (the end-of-wave captain revert) - investigate before proceeding.",
         label="captain",
     ))
     return False

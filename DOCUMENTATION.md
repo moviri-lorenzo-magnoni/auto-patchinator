@@ -955,13 +955,18 @@ same concrete host both directions use:
   `shcluster-status --verbose` until the whole cluster confirms the static captain, up
   to a 600s timeout (15s apart) - no live data yet on real settle time, so this starts
   conservative, same as `SCHEDULER_WAIT`.
-- **At the end of the wave (last step of the plan, post-group)** — re-enables dynamic election on
-  every member except the current captain (concurrently), then pauses 90 s (`CAPTAIN_REVERT_SETTLE_SECONDS`, added 2026-11-23 on the operator's suggestion; skipped if any member failed), then the captain itself,
-  then from that host,
+- **At the end of the wave (last step of the plan, post-group)** — five separate actions
+  (`captain_revert_actions`; since 2026-12-21, so each part has its own state, retry and skip
+  and a failed bootstrap is retried without redoing the members): `revert_election_members`
+  re-enables dynamic election on every member except the current captain (concurrently);
+  `wait_for_members_to_settle` pauses 90 s (`CAPTAIN_REVERT_SETTLE_SECONDS`, added 2026-11-23
+  on the operator's suggestion; a failed members part stops there with the failure menu);
+  `revert_election_captain` does the captain itself; `bootstrap_captain` runs, from that host,
   `bootstrap shcluster-captain -servers_list "https://host1.sky.local:8089,..." -auth admin:<password>`
   — the server list is the actual full set of stretched-SH hostnames across both sites
-  (`Inventory.stretched_sh_hostnames()`). Then polls until a dynamic captain is
-  confirmed. **The admin password is never stored in this repo or sent as literal
+  (`Inventory.stretched_sh_hostnames()`); `confirm_dynamic_captain` polls until a dynamic
+  captain is confirmed. Without API credentials each part is a manual step whose note
+  gives the command to run. **The admin password is never stored in this repo or sent as literal
   command text** — `SSHConnection.run_plain_with_secret` sets it via a redacted
   shell-variable send first, same as the Splunk API pretest checks.
 
@@ -1027,7 +1032,7 @@ then ignores the connection factory it is given and sends every command to a
 `DryRunConnection` (nothing reaches a node, whoever the caller is), so each action still
 sends, and reports, exactly the commands a live run would: the captain transfer its
 `-mode captain` on the new captain, `-mode member` on every other member and one status
-read; the revert its `-election true` on every member, the bootstrap and one status read;
+read; the revert's parts their `-election true` on every member, the bootstrap and one status read;
 the sync check and the scheduling wait one read; a StreamSets action its call and one
 status read. Only the waits and the checks of the answers are skipped (no polling, no
 90 s settle).
@@ -1181,7 +1186,10 @@ pushing `N` higher than 3 on a live wave.
    centre, fans out into a separate branch per host (a line of its actions as dots, the
    host's name on it) and fans back in for the actions after the hosts and *End* (green
    when the step is done). A branch's line takes its host's state (grey not started,
-   blue running, green done, red failed, violet waiting for you); a long step scrolls
+   blue running, green done, red failed, violet waiting for you), and the line fills in
+   as the step goes: the way into an action takes its state once it is reached, the way
+   out turns green once it is done. A running or waiting action blinks, and so does the
+   lamp of the step in progress; a long step scrolls
    sideways. Progress lines and errors are in the detail panel there, and the step track
    lies flat across the top so the graph gets the full width. Colours: green done, blue running, violet
    waiting for you (a question, or an action done by hand), red failed, amber only for
@@ -1530,6 +1538,10 @@ is told in full in `CHANGELOG.md`; the SSH banner resets under concurrent connec
   The revert re-enables election on the other members first, pauses 90 s
   (`CAPTAIN_REVERT_SETTLE_SECONDS`, skipped if a member failed), then the captain
   itself.
+- **2026-12-21 — the revert is five actions (operator decision).** Members, the 90 s
+  settle, the captain, the bootstrap and the confirmation are separate actions, each
+  with its own state, retry and skip. `captain_switch --action dynamic` runs them in
+  order and stops at the first that fails.
 
 ---
 

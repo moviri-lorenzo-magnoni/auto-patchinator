@@ -167,25 +167,30 @@ def test_a_dry_run_captain_transfer_shows_every_command(inventory):
 
 
 def test_a_dry_run_captain_revert_shows_every_command_and_skips_the_settle(inventory, monkeypatch):
-    from tests.test_engine_captain import _revert_action
+    from tests.test_engine_captain import _revert_actions
 
     slept = []
     monkeypatch.setattr("auto_patchinator.runner.engine.time.sleep", slept.append)
     operator = FakeOperator()
     engine = _dry_engine(inventory, operator, max_parallel_hosts=3)
-    action = _revert_action(settle=90)
-    state = ActionState(name=action.name)
-    assert engine._attempt_with_retry("__post_group__", 0, action, state) == "continue"
+    for index, action in enumerate(_revert_actions(settle=90)):
+        state = ActionState(name=action.name)
+        assert engine._attempt_with_retry("__post_group__", index, action, state) == "continue"
+        assert state.status == ActionStatus.SUCCESS
 
-    done = _done(operator, action.name)
+    members = _done(operator, "revert_election_members")
     for member in OTHER_MEMBERS:  # from pool threads, still reported for the action
-        (command,) = [c.command for c in done if c.host == member]
+        (command,) = [c.command for c in members if c.host == member]
         assert f"-election true -mgmt_uri https://{member}.sky.local:8089" in command
-    on_captain = [c.command for c in done if c.host == CAPTAIN]
-    assert [("-election true" in c, "bootstrap shcluster-captain" in c, "show shcluster-status" in c)
-            for c in on_captain] == [(True, False, False), (False, True, False), (False, False, True)]
-    assert slept == []
-    assert state.status == ActionStatus.SUCCESS and "dry-run" in state.output
+    assert CAPTAIN not in {c.host for c in members}
+    (captain,) = _done(operator, "revert_election_captain")
+    (bootstrap,) = _done(operator, "bootstrap_captain")
+    (confirm,) = _done(operator, "confirm_dynamic_captain")
+    assert captain.host == bootstrap.host == confirm.host == CAPTAIN
+    assert "-election true" in captain.command and "bootstrap shcluster-captain" in bootstrap.command
+    assert "show shcluster-status" in confirm.command
+    assert _done(operator, "wait_for_members_to_settle") == []  # a wait sends nothing
+    assert slept == []  # and a dry run does not wait
     _assert_no_secret(operator)
 
 

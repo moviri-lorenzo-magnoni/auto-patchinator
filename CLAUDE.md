@@ -98,8 +98,10 @@ scheduling on the stretched cluster, KV store sync; forwarders: up; indexers: me
 - Captain: `transfer_captain_static` before the first stretched-SH stop (static captain on the site not patched,
   `Inventory.captain_candidate`, every other member pointed at it, then polled); `check_shc_sync` after the last
   stretched-SH start (fails with the `splunk resync shcluster-replicated-config` command to run; never runs it itself);
-  `revert_captain_dynamic` at the very end of the plan (other members, a 90 s settle, then the captain, bootstrap from
-  the temporary captain, polled).
+  the captain revert at the very end of the plan, five separate actions (`captain_revert_actions`, each with its own
+  state, retry and skip): `revert_election_members` (every member but the temporary captain), the 90 s
+  `wait_for_members_to_settle`, `revert_election_captain`, `bootstrap_captain` (from the temporary captain),
+  `confirm_dynamic_captain` (polled). Tests set the settle to 0 (`tests/conftest.py`).
 - `is_forced_manual` (engine): an automatable action becomes manual without the API credentials it needs, or when an
   identity it needs is CyberArk-GUI-only on a host involved.
 

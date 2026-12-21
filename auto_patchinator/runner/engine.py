@@ -95,6 +95,11 @@ _ACTION_LABELS = {
     "disable_crontab": "disabling crontab",
     "enable_crontab": "restoring crontab",
     "check_shc_sync": "checking every stretched search head is in sync",
+    "transfer_captain_static": "pinning the captain (static)",
+    "revert_election_members": "re-enabling election on the other members",
+    "revert_election_captain": "re-enabling election on the temporary captain",
+    "bootstrap_captain": "bootstrapping the captain election",
+    "confirm_dynamic_captain": "confirming a dynamic captain",
 }
 
 # How often a still-running action reports "still running (Ns)".
@@ -913,10 +918,11 @@ class RunEngine:
         return hostname, success, detail
 
     def _run_captain_config_on_other_members(
-        self, scope: str, action: Action, command: str, secret: str
+        self, scope: str, action: Action, command_for: Callable[[str], str], secret: str
     ) -> list[str]:
-        """Runs `command` concurrently on every host in action.cluster_hostnames
-        except action.captain_host - returns a list of "hostname: detail" strings for
+        """Runs command_for(host) concurrently on every host in action.cluster_hostnames
+        except action.captain_host (the transfer sends one command to all, the revert
+        each member's own -mgmt_uri) - returns a list of "hostname: detail" strings for
         any that failed (empty list = every member succeeded)."""
         other_members = [h for h in action.cluster_hostnames if h != action.captain_host]
         if not other_members:
@@ -928,7 +934,7 @@ class RunEngine:
             # context cannot be entered by two threads at once.
             futures = {
                 pool.submit(contextvars.copy_context().run,
-                            self._run_captain_config_command, scope, action, h, command, secret): h
+                            self._run_captain_config_command, scope, action, h, command_for(h), secret): h
                 for h in other_members
             }
             for future in as_completed(futures):
@@ -987,7 +993,7 @@ class RunEngine:
                     f'-auth "{creds.username}:$AP_SECRET"'
                 )
                 failures = self._run_captain_config_on_other_members(
-                    scope, action, become_member_cmd, creds.password
+                    scope, action, lambda _host: become_member_cmd, creds.password
                 )
                 if failures:
                     action_state.status = ActionStatus.FAILED
@@ -1052,142 +1058,136 @@ class RunEngine:
     def _execute_captain_revert(
         self, scope: str, action: Action, action_state: ActionState
     ) -> None:
-        """CAPTAIN_REVERT: re-enables dynamic election on every stretched-SH member
-        except action.captain_host, then on captain_host itself, then bootstraps from
-        captain_host with the full cluster server list so a real election can pick
-        the ongoing captain, then polls until a dynamic captain is confirmed. Only
-        reached when Splunk API credentials are configured - is_forced_manual routes
-        this to a manual confirmation otherwise, so self._splunk_api_credentials is
-        never None here. Every command sent includes -auth (the bootstrap step needs
-        it regardless; the edit shcluster-config calls are sent with it too, on the
-        operator's request), via run_plain_with_secret so the password is never
-        literal command text."""
+        """CAPTAIN_REVERT: one part of the end-of-wave revert (action.revert_phase; the
+        plan runs them in order, with a 90 s WAIT after the first - see
+        captain_revert_actions):
+          members    re-enable dynamic election on every stretched-SH member except
+                     action.captain_host, concurrently (each with its own -mgmt_uri);
+          captain    the same on captain_host itself;
+          bootstrap  bootstrap shcluster-captain from captain_host with the full cluster
+                     server list, so a real election picks the ongoing captain;
+          confirm    poll until a dynamic captain is confirmed.
+        Only reached when Splunk API credentials are configured - is_forced_manual
+        routes each part to a manual confirmation otherwise, so
+        self._splunk_api_credentials is never None here. Every command includes -auth,
+        via run_plain_with_secret so the password is never literal command text."""
+        phase = action.revert_phase
         captain_host = action.captain_host
         role = self._inventory.get(captain_host).role
         splunk_bin = splunk_bin_for(role)
         creds = self._splunk_api_credentials
-        # Each host needs ITS OWN hostname in -mgmt_uri (self-referential), not one
-        # shared command - so this can't reuse _run_captain_config_on_other_members
-        # (built for transfer's "become member", which genuinely is one identical
-        # command for every other host).
-        election_true_cmd_for = lambda h: (  # noqa: E731 - short, used once per host below
-            f"{splunk_bin} edit shcluster-config -election true -mgmt_uri https://{h}.sky.local:8089 "
-            f'-auth "{creds.username}:$AP_SECRET"'
-        )
 
-        other_members = [h for h in action.cluster_hostnames if h != captain_host]
-        failures = []
-        if other_members:
-            self._progress(scope, action, 
-                f"re-enabling dynamic election on {len(other_members)} other member(s)..."
+        def election_true_cmd_for(host: str) -> str:
+            return (
+                f"{splunk_bin} edit shcluster-config -election true -mgmt_uri https://{host}.sky.local:8089 "
+                f'-auth "{creds.username}:$AP_SECRET"'
             )
-            with ThreadPoolExecutor(max_workers=self._max_parallel_hosts) as pool:
-                # A copy of this thread's context per task, as in
-                # _run_captain_config_on_other_members: the commands belong to this action.
-                futures = {
-                    pool.submit(
-                        contextvars.copy_context().run,
-                        self._run_captain_config_command, scope, action, h, election_true_cmd_for(h), creds.password,
-                    ): h
-                    for h in other_members
-                }
-                for future in as_completed(futures):
-                    hostname, success, detail = future.result()
-                    if not success:
-                        failures.append(f"{hostname}: {detail}")
 
-        if failures:
-            action_state.status = ActionStatus.FAILED
-            action_state.error = (
-                f"{len(failures)} member(s) failed to re-enable dynamic election: " + "; ".join(failures)
-            )
-            _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-            self._save_action_state(action_state)
-            return
-
-        if other_members and action.settle_seconds and self._dry_run:
-            self._progress(scope, action, f"dry run: the {action.settle_seconds}s settle before the captain is skipped")
-        elif other_members and action.settle_seconds:
-            # Only reached when every other member succeeded (a failure returns above).
-            self._progress(scope, action,
-                f"waiting {action.settle_seconds}s for the members to settle before the captain itself..."
-            )
-            _log.info("captain_revert: settling %ss between the other members and the captain", action.settle_seconds)
-            time.sleep(action.settle_seconds)
-
-        connection = self._connection_factory(hostname=captain_host, identity=Identity.SPLUNK, role=role)
         try:
-            connection.connect()
-            self._progress(scope, action, f"[{captain_host}] re-enabling dynamic election on itself...")
-            result = connection.run_plain_with_secret(election_true_cmd_for(captain_host), creds.password, timeout=60)
-            if not result.success:
-                self._progress(scope, action, f"[{captain_host}] FAILED", ok=False)
-                action_state.status = ActionStatus.FAILED
-                action_state.error = (
-                    f"re-enabling dynamic election on {captain_host} itself failed: {result.output}"
+            if phase == "members":
+                other_members = [h for h in action.cluster_hostnames if h != captain_host]
+                self._progress(scope, action, f"re-enabling dynamic election on {len(other_members)} other member(s)...")
+                failures = self._run_captain_config_on_other_members(
+                    scope, action, election_true_cmd_for, creds.password
                 )
-            else:
-                self._progress(scope, action, f"[{captain_host}] OK")
-                self._progress(scope, action, f"bootstrapping shcluster-captain from {captain_host}...")
-                servers_list = ",".join(f"https://{h}.sky.local:8089" for h in sorted(action.cluster_hostnames))
-                bootstrap_cmd = (
-                    f'{splunk_bin} bootstrap shcluster-captain -servers_list "{servers_list}" '
-                    f'-auth "{creds.username}:$AP_SECRET"'
-                )
-                result = connection.run_plain_with_secret(bootstrap_cmd, creds.password, timeout=60)
-                if not result.success:
-                    self._progress(scope, action, "bootstrap FAILED", ok=False)
+                if failures:
                     action_state.status = ActionStatus.FAILED
-                    action_state.error = f"bootstrap shcluster-captain from {captain_host} failed"
-                else:
-                    self._progress(scope, action, "bootstrap OK - waiting for a dynamic captain to be confirmed...")
-                    status_command = (
-                        f'{splunk_bin} show shcluster-status --verbose -auth "{creds.username}:$AP_SECRET"'
+                    action_state.error = (
+                        f"{len(failures)} member(s) failed to re-enable dynamic election: " + "; ".join(failures)
                     )
-                    poll_start = time.monotonic()
-                    deadline = poll_start + action.timeout_seconds
-                    description = "no poll attempt completed"
-                    while True:
-                        result = connection.run_plain_with_secret(status_command, creds.password, timeout=30)
-                        if self._dry_run:
-                            action_state.status = ActionStatus.SUCCESS
-                            action_state.output = "simulated (dry-run) - nothing sent, dynamic election not reverted"
-                            break
-                        fields = parse_captain(result.output)
-                        is_dynamic = fields.get("dynamic_captain") == "1"
-                        description = (
-                            f"label={fields.get('label', '<missing>')!r}  "
-                            f"dynamic_captain={fields.get('dynamic_captain', '<missing>')!r}"
-                        )
-                        elapsed = time.monotonic() - poll_start
-                        self._progress(scope, action, f"poll ({elapsed:.0f}s): {description}")
-                        _log.debug(
-                            "captain_revert poll %s: dynamic=%s %s", action.name, is_dynamic, description
-                        )
-                        if is_dynamic:
-                            action_state.status = ActionStatus.SUCCESS
-                            action_state.output = f"dynamic captain confirmed: {description}"
-                            break
-                        if time.monotonic() >= deadline:
-                            action_state.status = ActionStatus.FAILED
-                            action_state.error = (
-                                f"timed out after {action.timeout_seconds}s waiting for a dynamic "
-                                f"captain to be confirmed (last: {description})"
-                            )
-                            break
-                        time.sleep(action.poll_interval_seconds)
+                else:
+                    action_state.status = ActionStatus.SUCCESS
+                    action_state.output = f"dynamic election re-enabled on {len(other_members)} member(s)"
+            else:
+                connection = self._connection_factory(hostname=captain_host, identity=Identity.SPLUNK, role=role)
+                try:
+                    connection.connect()
+                    if phase == "captain":
+                        self._revert_captain_election(scope, action, action_state, connection, election_true_cmd_for)
+                    elif phase == "bootstrap":
+                        self._revert_bootstrap(scope, action, action_state, connection, splunk_bin)
+                    else:
+                        self._revert_confirm(scope, action, action_state, connection, splunk_bin)
+                finally:
+                    connection.close()
         except Exception as exc:  # noqa: BLE001 - surfaced to the operator, not swallowed
             action_state.status = ActionStatus.FAILED
             action_state.error = str(exc)
             _log.exception("error running %s / %s", scope, action.name)
-        finally:
-            connection.close()
 
+        if self._dry_run and action_state.status == ActionStatus.SUCCESS:
+            action_state.output = f"simulated (dry-run) - nothing sent ({action_state.output})"
         if action_state.status == ActionStatus.SUCCESS:
             _log.info("success %s / %s: %s", scope, action.name, action_state.output)
         elif action_state.error:
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
         self._save_action_state(action_state)
+
+    def _revert_captain_election(self, scope, action, action_state, connection, election_true_cmd_for) -> None:
+        captain_host = action.captain_host
+        creds = self._splunk_api_credentials
+        self._progress(scope, action, f"[{captain_host}] re-enabling dynamic election on itself...")
+        result = connection.run_plain_with_secret(election_true_cmd_for(captain_host), creds.password, timeout=60)
+        if result.success:
+            self._progress(scope, action, f"[{captain_host}] OK")
+            action_state.status = ActionStatus.SUCCESS
+            action_state.output = f"dynamic election re-enabled on {captain_host}"
+        else:
+            self._progress(scope, action, f"[{captain_host}] FAILED", ok=False)
+            action_state.status = ActionStatus.FAILED
+            action_state.error = f"re-enabling dynamic election on {captain_host} itself failed: {result.output}"
+
+    def _revert_bootstrap(self, scope, action, action_state, connection, splunk_bin) -> None:
+        captain_host = action.captain_host
+        creds = self._splunk_api_credentials
+        self._progress(scope, action, f"bootstrapping shcluster-captain from {captain_host}...")
+        servers_list = ",".join(f"https://{h}.sky.local:8089" for h in sorted(action.cluster_hostnames))
+        bootstrap_cmd = (
+            f'{splunk_bin} bootstrap shcluster-captain -servers_list "{servers_list}" '
+            f'-auth "{creds.username}:$AP_SECRET"'
+        )
+        result = connection.run_plain_with_secret(bootstrap_cmd, creds.password, timeout=60)
+        if result.success:
+            self._progress(scope, action, "bootstrap OK")
+            action_state.status = ActionStatus.SUCCESS
+            action_state.output = f"bootstrapped from {captain_host}"
+        else:
+            self._progress(scope, action, "bootstrap FAILED", ok=False)
+            action_state.status = ActionStatus.FAILED
+            action_state.error = f"bootstrap shcluster-captain from {captain_host} failed: {result.output}"
+
+    def _revert_confirm(self, scope, action, action_state, connection, splunk_bin) -> None:
+        creds = self._splunk_api_credentials
+        self._progress(scope, action, "waiting for a dynamic captain to be confirmed...")
+        status_command = f'{splunk_bin} show shcluster-status --verbose -auth "{creds.username}:$AP_SECRET"'
+        poll_start = time.monotonic()
+        deadline = poll_start + action.timeout_seconds
+        while True:
+            result = connection.run_plain_with_secret(status_command, creds.password, timeout=30)
+            if self._dry_run:
+                action_state.status = ActionStatus.SUCCESS
+                action_state.output = "dynamic captain not checked"
+                return
+            fields = parse_captain(result.output)
+            is_dynamic = fields.get("dynamic_captain") == "1"
+            description = (
+                f"label={fields.get('label', '<missing>')!r}  "
+                f"dynamic_captain={fields.get('dynamic_captain', '<missing>')!r}"
+            )
+            self._progress(scope, action, f"poll ({time.monotonic() - poll_start:.0f}s): {description}")
+            _log.debug("captain_revert poll %s: dynamic=%s %s", action.name, is_dynamic, description)
+            if is_dynamic:
+                action_state.status = ActionStatus.SUCCESS
+                action_state.output = f"dynamic captain confirmed: {description}"
+                return
+            if time.monotonic() >= deadline:
+                action_state.status = ActionStatus.FAILED
+                action_state.error = (
+                    f"timed out after {action.timeout_seconds}s waiting for a dynamic "
+                    f"captain to be confirmed (last: {description})"
+                )
+                return
+            time.sleep(action.poll_interval_seconds)
 
     def _read_shcluster_members(
         self, hostnames: list[str]

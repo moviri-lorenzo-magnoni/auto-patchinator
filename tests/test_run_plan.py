@@ -43,10 +43,10 @@ def test_captain_transfer_injected_once_before_first_stretched_stop(inventory):
     ]
     reverts = [
         (p.excel_step, a.name)
-        for p in plans for a in p.post_group_actions if a.name == "revert_captain_dynamic"
+        for p in plans for a in p.post_group_actions if a.name == "confirm_dynamic_captain"
     ]
     assert transfers == [(2, "transfer_captain_static")]   # only the FIRST stop
-    assert reverts == [(7, "revert_captain_dynamic")]      # once, on the last step of the plan
+    assert reverts == [(7, "confirm_dynamic_captain")]     # once, on the last step of the plan
     # the new captain is on the other site (shx01 is milano -> roma's shx02)
     transfer_action = plans[0].pre_group_actions[0]
     assert transfer_action.captain_host == "shx02"
@@ -69,14 +69,14 @@ def test_captain_revert_waits_for_the_end_of_the_wave(inventory):
 
     where = [
         (p.excel_step, [a.name for a in p.post_group_actions])
-        for p in plans if any(a.name == "revert_captain_dynamic" for a in p.post_group_actions)
+        for p in plans if any(a.name == "confirm_dynamic_captain" for a in p.post_group_actions)
     ]
     assert len(where) == 1
     step, names = where[0]
     assert step == plans[-1].excel_step
-    assert names[-2:] == ["revert_captain_dynamic", "send_mail"]
+    assert names[-6:] == ["revert_election_members", "wait_for_members_to_settle", "revert_election_captain", "bootstrap_captain", "confirm_dynamic_captain"] + ["send_mail"]
     # temporary captain unchanged: a host on the site not patched (shx01 is milano -> shx02)
-    revert = next(a for a in plans[-1].post_group_actions if a.name == "revert_captain_dynamic")
+    revert = next(a for a in plans[-1].post_group_actions if a.name == "bootstrap_captain")
     assert revert.captain_host == "shx02"
     assert revert.cluster_hostnames == ("shx01", "shx02")
 
@@ -87,7 +87,7 @@ def test_no_captain_revert_without_a_stretched_sh_start(inventory):
         make_raw(3, "Start application Group 2", deps=(2,)),  # forwarder only
     ]
     plans = _plan(rows, {1: ("shx01",), 2: ("fw01",)}, inventory)
-    assert not [a for p in plans for a in p.post_group_actions if a.name == "revert_captain_dynamic"]
+    assert not [a for p in plans for a in p.post_group_actions if a.revert_phase]
 
 
 def test_group_actions_deduped_per_role_not_per_host(inventory):
@@ -113,7 +113,7 @@ def test_sync_check_runs_after_the_last_stretched_sh_start_and_before_the_revert
     ]
     plans = _plan(rows, {1: ("shx01",)}, inventory)
 
-    assert _names(plans[-1])[-3:] == ["check_shc_sync", "revert_captain_dynamic", "send_mail"]
+    assert _names(plans[-1])[-7:] == ["check_shc_sync"] + ["revert_election_members", "wait_for_members_to_settle", "revert_election_captain", "bootstrap_captain", "confirm_dynamic_captain"] + ["send_mail"]
     check = next(a for a in plans[-1].post_group_actions if a.name == "check_shc_sync")
     assert check.captain_host == "shx02"                     # temporary captain: the untouched site
     assert check.cluster_hostnames == ("shx01", "shx02")     # the whole stretched cluster, both sites
@@ -135,9 +135,9 @@ def test_sync_check_is_on_the_last_stretched_sh_start_not_at_the_end_of_the_plan
     assert [p.excel_step for p in with_check] == [4]
     assert _names(with_check[0])[-2:] == ["check_shc_sync", "send_mail"]
     # the revert did not move
-    with_revert = [p for p in plans if "revert_captain_dynamic" in _names(p)]
+    with_revert = [p for p in plans if "bootstrap_captain" in _names(p)]
     assert [p.excel_step for p in with_revert] == [plans[-1].excel_step]
-    assert _names(plans[-1])[-2:] == ["revert_captain_dynamic", "send_mail"]
+    assert _names(plans[-1])[-6:] == ["revert_election_members", "wait_for_members_to_settle", "revert_election_captain", "bootstrap_captain", "confirm_dynamic_captain"] + ["send_mail"]
     assert "check_shc_sync" not in _names(plans[-1])
 
 
