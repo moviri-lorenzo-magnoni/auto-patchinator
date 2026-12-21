@@ -1158,9 +1158,12 @@ pushing `N` higher than 3 on a live wave.
 6. **Follow it.** The step track on the left shows every step and its state; click one
    to look at it, **Follow the current step** to come back. The step view shows a lane
    for the group actions before, one per host, and one for the group actions after, with
-   each action's state and time (and the captain transfer/revert's progress lines). The
-   log underneath has every message.
-7. **Answer the questions.** Each question is a card at the top of the page: a manual
+   each action's state and time (and the captain transfer/revert's progress lines); a
+   line joins a lane's dots because its actions run one after the other. Colours: green
+   done, blue running, violet waiting for you (a question, or an action done by hand),
+   red failed, amber only for warnings. The log underneath has every message.
+7. **Answer the questions.** Each question is a violet card below the steps (red for a
+   failure); while one is open, the step view has a button that jumps to it. A manual
    step (**Done** / **Skip it** / **Stop the run**, with the instructions, the reason,
    and for a forced-manual action the command and the user to run it as), the KV store
    question (**Clean the KV store** / **Keep it as it is** / **Stop the run**), a failure

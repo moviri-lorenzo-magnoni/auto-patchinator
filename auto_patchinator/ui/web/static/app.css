@@ -1,6 +1,7 @@
 /* auto-patchinator GUI - a signal-box console.
-   Colour is reserved for meaning: green done, amber waiting on you, red failed or
-   LIVE, blue a dry run or an action in flight. Everything else is ink on enamel.
+   Colour is reserved for meaning: green done, violet your turn (a question or a step
+   by hand), amber a warning, red failed or LIVE, blue a dry run or an action in
+   flight. Everything else is ink on enamel.
    Two themes: light (enamel by day) and dark (the same box at night). theme.js sets
    html[data-theme] before the page paints: the saved choice, else the system's. */
 
@@ -18,7 +19,8 @@
   --code-bg: rgba(28, 43, 51, 0.07);
   /* meaning: text/border colour, and its tint for backgrounds */
   --go: #2e7a4e;   --go-bg: #e2f0e7;
-  --wait: #a86d00; --wait-bg: #fbf0d8;
+  --wait: #a86d00; --wait-bg: #fbf0d8;   /* a warning */
+  --hand: #6a4a9c; --hand-bg: #efe9f7;   /* your turn: a question, a step by hand */
   --stop: #b0291f; --stop-bg: #f8e3e0;
   --dry: #2b5c88;  --dry-bg: #e1ebf4;
   --skip: #7b7466;
@@ -54,6 +56,7 @@
   --code-bg: rgba(226, 233, 231, 0.09);
   --go: #5fbf88;   --go-bg: #16302a;
   --wait: #e3a646; --wait-bg: #32270f;
+  --hand: #b49ae6; --hand-bg: #272038;
   --stop: #f2786b; --stop-bg: #3b1b18;
   --dry: #79b0e0;  --dry-bg: #16283a;
   --skip: #a59c8c;
@@ -294,7 +297,7 @@ input:focus, select:focus { border-color: var(--dry); }
   border: 2px solid var(--ink-2);
 }
 .station[data-state="running"] .lamp { background: var(--dry); border-color: var(--dry); box-shadow: 0 0 0 4px var(--dry-bg); }
-.station[data-state="waiting"] .lamp { background: var(--wait); border-color: var(--wait); box-shadow: 0 0 0 4px var(--wait-bg); }
+.station[data-state="waiting"] .lamp { background: var(--hand); border-color: var(--hand); box-shadow: 0 0 0 4px var(--hand-bg); }
 .station[data-state="done"] .lamp { background: var(--go); border-color: var(--go); }
 .station[data-state="failed"] .lamp { background: var(--stop); border-color: var(--stop); }
 .station[data-state="stopped"] .lamp { background: var(--skip); border-color: var(--skip); }
@@ -316,7 +319,7 @@ input:focus, select:focus { border-color: var(--dry); }
 .scope h4 { font-size: 14px; margin-bottom: var(--s1); }
 .scope ol { margin: 0; padding-left: 1.3em; font-size: 14px; }
 .badge { font: 500 12px var(--font-sign); padding: 0 5px; border-radius: 2px; margin-left: var(--s1); white-space: nowrap; }
-.badge.manual { background: var(--wait-bg); color: var(--wait); }
+.badge.manual { background: var(--hand-bg); color: var(--hand); }
 .badge.live { background: var(--stop-bg); color: var(--stop); }
 
 .start-box {
@@ -344,18 +347,38 @@ input:focus, select:focus { border-color: var(--dry); }
 
 .step-view h2 { margin-top: 0; font-size: 20px; }
 .step-view .next { color: var(--ink-2); font-size: 14px; margin-top: var(--s1); }
+.step-view .jump {
+  margin-top: var(--s3);
+  font: 500 14px var(--font-sign);
+  color: var(--hand);
+  background: var(--hand-bg);
+  border: 1px solid var(--hand);
+  border-radius: 4px;
+  padding: var(--s1) var(--s3);
+  cursor: pointer;
+}
+.step-view .jump:hover { background: var(--hover); }
 .lanes { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--s3); margin-top: var(--s4); }
 .lane { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: var(--s3); min-width: 0; }
 .lane h3 { font-size: 15px; margin-bottom: var(--s2); overflow-wrap: anywhere; }
 .lane.group h3 { color: var(--ink-2); }
 .acts { list-style: none; margin: 0; padding: 0; }
-.act { display: grid; grid-template-columns: 16px 1fr auto; gap: var(--s2); align-items: start; padding: 4px 0; font-size: 14px; }
-.act .glyph { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rule); margin-top: 4px; }
+.act { position: relative; display: grid; grid-template-columns: 16px 1fr auto; gap: var(--s2); align-items: start; padding: 4px 0; font-size: 14px; }
+.act .glyph { position: relative; z-index: 1; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rule); margin-top: 4px; }
+/* A host's actions run one after the other: a line joins each dot to the next,
+   from the bottom of this dot (4 + 4 + 12 px down) to the top of the next one. */
+.act:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 5px; top: 20px; bottom: -8px;
+  width: 2px;
+  background: var(--rule);
+}
 .act[data-status="running"] .glyph { border-color: var(--dry); background: var(--dry); }
 .act[data-status="success"] .glyph { border-color: var(--go); background: var(--go); }
 .act[data-status="failed"] .glyph { border-color: var(--stop); background: var(--stop); }
 .act[data-status="skipped"] .glyph { border-color: var(--skip); background: transparent; border-style: dashed; }
-.act[data-status="waiting"] .glyph { border-color: var(--wait); background: var(--wait); }
+.act[data-status="waiting"] .glyph { border-color: var(--hand); background: var(--hand); }
 .act[data-status="pending"] .name { color: var(--ink-2); }
 .act[data-status="running"] .name { font-weight: 600; }
 .act .meta { color: var(--ink-2); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -367,9 +390,10 @@ input:focus, select:focus { border-color: var(--dry); }
 
 .questions:empty { display: none; }
 .questions { display: grid; gap: var(--s3); margin-top: var(--s5); }
+.questions:focus { outline: none; }
 .question {
-  border-left: 6px solid var(--wait);
-  background: var(--wait-bg);
+  border-left: 6px solid var(--hand);
+  background: var(--hand-bg);
   border-radius: 4px;
   padding: var(--s4) var(--s5);
 }

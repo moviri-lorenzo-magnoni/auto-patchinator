@@ -511,8 +511,20 @@
         ? h("p", { class: "next", text: `Waits for other teams' steps: ${st.external_dependencies.join(", ")}` })
         : null,
       R.next[st.step] ? h("p", { class: "next", text: R.next[st.step] }) : null,
+      R.questions.size
+        ? h("button", { type: "button", class: "jump", onclick: jumpToQuestions },
+            R.questions.size === 1 ? "A question is waiting for you below" : `${R.questions.size} questions are waiting for you below`)
+        : null,
       h("div", { class: "lanes" }, lanes),
     );
+  }
+
+  // The question cards sit below the steps: this brings the first one into view.
+  function jumpToQuestions() {
+    const box = $("questions");
+    box.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    const first = box.querySelector(".question button:not([disabled])");
+    (first || box).focus({ preventScroll: true });
   }
 
   const laneRank = (scope) => (scope === "__pre_group__" ? 0 : scope === "__post_group__" ? 2 : 1);
