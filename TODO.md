@@ -9,7 +9,14 @@ Open items, roughly in priority order. What is done is in `CHANGELOG.md`.
 - [ ] **First LIVE wave from the GUI** (0.2) — `auto-patchinator gui` has driven full dry runs of
   the Wave 11 plan through its API (same `RunSession`/`RunEngine` as the terminal; the report is
   identical to the terminal's), but no LIVE run, health check or connectivity check has gone
-  through it yet. Watch the first of each closely; the terminal stays the fallback.
+  through it yet. Watch the first of each closely; the terminal stays the fallback. The captain
+  revert is five actions since 0.2 (members, 90 s settle, captain, bootstrap, confirm): not yet run
+  live either.
+
+- [ ] **Small review notes (0.2)** — skipping a failed `revert_election_members` goes straight on to
+  the captain part (the failure card could warn); a LIVE `WAIT` uses `time.sleep`, so Stop waits for
+  the 90 s settle to end; `tools/captain_switch` says "CyberArk-GUI-only" also when only the Splunk
+  API logins are missing.
 
 - [ ] **Automate `send_mail`** — every Excel step ends with a manual `send_mail` action.
   Implement SMTP sending (server / credentials from `.env`, recipients configurable per
