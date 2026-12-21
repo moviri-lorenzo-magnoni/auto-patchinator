@@ -225,3 +225,42 @@ def test_a_dry_run_streamsets_action_shows_the_call_and_one_status_read(inventor
     assert f"{PIPELINE_ID}/stop" in trigger and f"{PIPELINE_ID}/status" in status
     assert state.status == ActionStatus.SUCCESS and "dry-run" in state.output
     _assert_no_secret(operator)
+
+
+# ---------------------------------------------------------------------------
+# A dry run's pace
+# ---------------------------------------------------------------------------
+
+def test_a_paced_dry_run_holds_each_action_and_a_stop_cuts_it_short(tmp_path, inventory):
+    import threading
+    import time
+
+    plan, state = _stop_step_plan(inventory)
+    engine = RunEngine(plan, state, str(tmp_path), _exploding_factory, inventory, operator=FakeOperator(),
+                       dry_run=True, dry_run_seconds=0.3)
+    action_state = ActionState(name="stop_splunk")
+    started = time.monotonic()
+    engine._execute("dp01", plan[0].per_host_actions["dp01"][0], action_state)
+    assert time.monotonic() - started >= 0.3
+    assert action_state.status == ActionStatus.SUCCESS
+
+    slow = RunEngine(plan, state, str(tmp_path), _exploding_factory, inventory, operator=FakeOperator(),
+                     dry_run=True, dry_run_seconds=60)
+    threading.Timer(0.1, slow.request_stop).start()
+    started = time.monotonic()
+    slow._execute("dp01", plan[0].per_host_actions["dp01"][0], ActionState(name="stop_splunk"))
+    assert time.monotonic() - started < 5  # the stop ends the hold; the action still finishes
+
+
+def test_the_pace_never_slows_a_live_run(tmp_path, inventory):
+    from auto_patchinator.app.session import RunOptions
+
+    assert RunOptions(dry_run=True).dry_run_seconds == 0  # the library default: at once
+    plan, state = _stop_step_plan(inventory)
+    counts: dict = {}
+    factory = lambda hostname, identity, role: FlakyConnection(hostname, identity, role, counts)
+    live = RunEngine(plan, state, str(tmp_path), factory, inventory, operator=FakeOperator(), dry_run_seconds=60)
+    import time
+    started = time.monotonic()
+    live._execute("dp01", plan[0].per_host_actions["dp01"][1], ActionState(name="x"))
+    assert time.monotonic() - started < 5

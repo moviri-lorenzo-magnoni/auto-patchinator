@@ -448,7 +448,7 @@ input:focus, select:focus { border-color: var(--ink); }
    state; the trunk stays neutral. Many actions or hosts: the graph scrolls sideways. */
 .graph-scroll { overflow-x: auto; margin-top: var(--s4); padding-bottom: var(--s2); }
 .graph { position: relative; display: flex; align-items: flex-start; width: max-content; }
-.graph .row { position: relative; display: flex; align-items: flex-start; flex: none; }
+.graph .gline { position: relative; display: flex; align-items: flex-start; flex: none; }  /* not .row: that one has a gap and wraps */
 .graph .acts { display: flex; align-items: flex-start; }
 .graph .links { display: block; flex: none; overflow: visible; }
 .graph .curve { fill: none; stroke: var(--rule); stroke-width: 2; }

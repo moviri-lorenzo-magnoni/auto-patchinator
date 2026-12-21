@@ -373,6 +373,7 @@
     const stepWord = R.steps.length === 1 ? "step" : "steps";
     $("run-sub").textContent = [
       `${R.steps.length} ${stepWord}, up to ${p.max_parallel_hosts || 1} hosts at once`,
+      p.dry_run && p.dry_run_seconds ? `${p.dry_run_seconds} s per action` : "",
       R.runId ? `run ${R.runId}${R.resumed ? " (resumed)" : ""}` : "",
     ].filter(Boolean).join(", ");
 
@@ -613,7 +614,7 @@
     const state = stepState(R, st);
     return h("div", { class: "graph-scroll" },
       h("div", { class: "graph" },
-        h("div", { class: "trunk pre row" },
+        h("div", { class: "trunk pre gline" },
           graphNode("Start", state === "pending" ? "pending" : "started"),
           list("__pre_group__"),
         ),
@@ -623,7 +624,7 @@
             branchRow(R, host, st.lanes.get(host), list(host)))),
           linkBand("merge"),
         ] : null,
-        h("div", { class: "trunk post row" },
+        h("div", { class: "trunk post gline" },
           list("__post_group__"),
           graphNode("End", state === "done" ? "done" : "pending"),
         ),
@@ -644,7 +645,7 @@
     const state = branchState(R, keys);
     const first = keys.length ? R.actions.get(keys[0]) : null;
     return h("section", {
-      class: "branch row", "aria-label": `Branch of ${host}`,
+      class: "branch gline", "aria-label": `Branch of ${host}`,
       dataset: { state, head: first ? tone(first) : "pending", tail: state === "done" ? "done" : "pending" },
     },
       h("div", { class: "head" }, h("h3", { text: host })),
@@ -1133,6 +1134,7 @@
     start.textContent = live ? "Start LIVE run" : "Start dry run";
     start.classList.toggle("live", live);
     $("start-live-confirm").hidden = !live;
+    $("dry-seconds-field").hidden = live;
     const confirmed = !live || $("live-confirm").value === "LIVE";
     const pasOk = !live || (S.prep && S.prep.credentials.pas);
     start.disabled = !S.prep || busy() || !confirmed || !pasOk;
@@ -1154,6 +1156,7 @@
         team_filter: teamFilter(),
         dry_run: !live,
         max_parallel_hosts: Number($("parallel").value) || 1,
+        dry_run_seconds: live ? 0 : Math.max(0, Number($("dry-seconds").value) || 0),
         confirm: live ? $("live-confirm").value : null,
       });
       $("live-confirm").value = "";

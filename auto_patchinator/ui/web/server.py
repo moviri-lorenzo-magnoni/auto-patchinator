@@ -39,7 +39,7 @@ from starlette.datastructures import MutableHeaders
 
 from auto_patchinator import __version__
 from auto_patchinator.app.checks import HEALTHCHECK_CHOICES, IDENTITY_CHOICES, run_connectivity_check, run_health_check
-from auto_patchinator.app.session import RunOptions, RunSession
+from auto_patchinator.app.session import DEFAULT_DRY_RUN_SECONDS, MAX_DRY_RUN_SECONDS, RunOptions, RunSession
 from auto_patchinator.app.wave import DEFAULT_TEAM_FILTERS, describe_plan, prepare_wave
 from auto_patchinator.config.inventory import Inventory, load_inventory
 from auto_patchinator.config.paths import PLANS_DIR, discover_plans, resolve_inventory_path
@@ -139,6 +139,7 @@ class PlanRequest(BaseModel):
 class RunRequest(PlanRequest):
     dry_run: bool = True
     max_parallel_hosts: int = Field(3, ge=1, le=MAX_PARALLEL_HOSTS)
+    dry_run_seconds: float = Field(DEFAULT_DRY_RUN_SECONDS, ge=0, le=MAX_DRY_RUN_SECONDS)
     confirm: str | None = None
 
 
@@ -491,10 +492,12 @@ def create_app(config: GuiConfig) -> FastAPI:
         operator = WebOperator(gui.log)
         options = RunOptions(
             dry_run=body.dry_run, max_parallel_hosts=body.max_parallel_hosts,
+            dry_run_seconds=body.dry_run_seconds if body.dry_run else 0,
             state_dir=config.state_dir, reports_dir=config.reports_dir, logs_dir=config.logs_dir,
         )
         session = RunSession(prep, options, operator, credentials, splunk_api, streamsets_api)
         params = {"plan": path.name, "dry_run": body.dry_run, "max_parallel_hosts": body.max_parallel_hosts,
+                  "dry_run_seconds": body.dry_run_seconds if body.dry_run else 0,
                   "team_filter": prep.team_filter}
         run_plan = {"type": "run_plan", **params, "warnings": prep.warnings,
                     "steps": describe_plan(prep.run_plan, inventory, splunk_api, streamsets_api)}

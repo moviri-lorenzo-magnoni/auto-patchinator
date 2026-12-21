@@ -17,7 +17,7 @@ Python 3.10+. Production only (0.2 dropped the test environment; an inventory wi
 
 ```bash
 source .venv/bin/activate && pip install -e ".[test]"
-auto-patchinator run [--excel plan.xlsx] [--dry-run] [--max-parallel-hosts N]   # LIVE unless --dry-run
+auto-patchinator run [--excel plan.xlsx] [--dry-run [--dry-run-seconds 10]] [--max-parallel-hosts N]  # LIVE unless --dry-run
 auto-patchinator check-connectivity [--identity splunk|root|all] [--hosts H ...]  # read-only
 auto-patchinator health-check [--group search-heads|forwarders|indexers|full]     # read-only, report in reports/
 auto-patchinator gui [--port 8765] [--no-browser]                                # 127.0.0.1 only, token in the link

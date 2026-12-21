@@ -11,7 +11,7 @@ import argparse
 from datetime import datetime
 
 from auto_patchinator.app.checks import HEALTHCHECK_CHOICES, IDENTITY_CHOICES, run_connectivity_check, run_health_check
-from auto_patchinator.app.session import RunOptions, RunSession
+from auto_patchinator.app.session import DEFAULT_DRY_RUN_SECONDS, MAX_DRY_RUN_SECONDS, RunOptions, RunSession
 from auto_patchinator.app.wave import DEFAULT_TEAM_FILTERS, describe_plan, prepare_wave
 from auto_patchinator.config.inventory import Inventory, load_inventory
 from auto_patchinator.config.paths import DEFAULT_INVENTORY_PATH, PLANS_DIR, resolve_inventory_path
@@ -27,6 +27,13 @@ from auto_patchinator.ui.terminal import (
     prompt_credentials,
     prompt_missing_env_fields,
 )
+
+
+def _dry_run_seconds(value: str) -> float:
+    seconds = float(value)
+    if not 0 <= seconds <= MAX_DRY_RUN_SECONDS:
+        raise argparse.ArgumentTypeError(f"must be 0 to {MAX_DRY_RUN_SECONDS} seconds")
+    return seconds
 
 
 def _positive_int(value: str) -> int:
@@ -74,6 +81,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Only simulate every action (no SSH) - for testing the plan. Default is LIVE execution.",
     )
     run_parser.add_argument("--max-parallel-hosts", type=_positive_int, default=3, metavar="N", help=parallel_help)
+    run_parser.add_argument(
+        "--dry-run-seconds", type=_dry_run_seconds, default=DEFAULT_DRY_RUN_SECONDS, metavar="S",
+        help=f"With --dry-run: how long each simulated action takes, so it looks like a real run "
+             f"(default {DEFAULT_DRY_RUN_SECONDS}, 0 = at once, at most {MAX_DRY_RUN_SECONDS}).",
+    )
 
     conn_parser = subparsers.add_parser(
         "check-connectivity",
@@ -152,6 +164,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     options = RunOptions(
         dry_run=args.dry_run,
         max_parallel_hosts=args.max_parallel_hosts,
+        dry_run_seconds=args.dry_run_seconds,
         state_dir=args.state_dir,
         reports_dir=args.reports_dir,
         logs_dir=args.logs_dir,

@@ -34,6 +34,9 @@
   report line, so a failed bootstrap is retried without redoing the members. `captain_switch
   --action dynamic` runs them in order and stops at the first failure. A run saved before this
   change no longer matches the plan and is replaced by a fresh one.
+- A dry run has a pace: each simulated action takes 10 s by default (`--dry-run-seconds S`, or
+  **Seconds per action** in the GUI; 0 = at once, at most 600), so it looks like a real run. A stop
+  cuts the hold short; the library default (`RunOptions`) stays 0, so the tests stay fast.
 - A dry run shows every command a live run would send: the captain transfer, the captain revert,
   the SHC sync check, the scheduling wait and the StreamSets actions now send their commands to a
   `DryRunConnection` instead of returning at once, and only skip the waits and the checks. A dry

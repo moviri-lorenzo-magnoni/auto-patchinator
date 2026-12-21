@@ -36,6 +36,12 @@ from auto_patchinator.state.models import POST_GROUP_SCOPE, PRE_GROUP_SCOPE, Act
 _log = logging.getLogger(__name__)
 
 
+# The longest a dry-run action may hold (RunOptions.dry_run_seconds); the default pace
+# of a dry run started from the terminal or the GUI.
+MAX_DRY_RUN_SECONDS = 600
+DEFAULT_DRY_RUN_SECONDS = 10
+
+
 @dataclass
 class RunOptions:
     dry_run: bool
@@ -43,10 +49,14 @@ class RunOptions:
     state_dir: str = "state"
     reports_dir: str = "reports"
     logs_dir: str = "logs"
+    # A dry run's pace: how long each action holds (0 = at once). Ignored in a LIVE run.
+    dry_run_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_parallel_hosts < 1:
             raise ValueError(f"max_parallel_hosts must be at least 1, got {self.max_parallel_hosts}")
+        if not 0 <= self.dry_run_seconds <= MAX_DRY_RUN_SECONDS:
+            raise ValueError(f"dry_run_seconds must be 0 to {MAX_DRY_RUN_SECONDS}, got {self.dry_run_seconds}")
 
 
 @dataclass
@@ -150,6 +160,7 @@ class RunSession:
                 operator=self._operator,
                 dry_run=options.dry_run,
                 max_parallel_hosts=options.max_parallel_hosts,
+                dry_run_seconds=options.dry_run_seconds if options.dry_run else 0.0,
                 splunk_api_credentials=self._splunk_api_credentials,
                 streamsets_api_credentials=self._streamsets_api_credentials,
             )

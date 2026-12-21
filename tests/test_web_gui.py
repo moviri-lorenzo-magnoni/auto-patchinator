@@ -186,7 +186,8 @@ def _wait_for(client, predicate, timeout=10.0):
 
 
 def _start_dry_run(client, **extra):
-    response = client.post("/api/run/start", json={"plan": "ci_fixture.xlsx", "dry_run": True, **extra})
+    # 0 s per action: the page's default (10) would make every test wait
+    response = client.post("/api/run/start", json={"plan": "ci_fixture.xlsx", "dry_run": True, "dry_run_seconds": 0, **extra})
     assert response.status_code == 200, response.text
     return response.json()["activity"]
 

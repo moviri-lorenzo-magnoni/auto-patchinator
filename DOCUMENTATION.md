@@ -382,6 +382,7 @@ and the run pauses only for manual steps, the KV store question and failures (se
 | `--team-filter FILTER [FILTER ...]` | `AOM Sky CSO`, `AOM Splunk Broadband`, `Splunk Broadband` | `Gruppo_referente` values to match, case-insensitive. If a future wave uses yet another label and zero rows match, the tool warns and lists every label actually found in the sheet rather than silently resolving to an empty plan. |
 | `--dry-run` | off (i.e. **live** by default) | Simulates every action, no SSH, no credentials prompt, no pretest. |
 | `--max-parallel-hosts N` | `3` | Run up to `N` hosts' action lists concurrently within a step instead of one at a time (the pretest uses the same `N`). Pass `1` for fully sequential. See [§9](#9-running-a-wave-terminal-and-gui). |
+| `--dry-run-seconds S` | `10` | With `--dry-run`: each simulated action takes `S` seconds (0 to 600), so the run looks like a real one; `0` runs them at once. A stop cuts the wait short. Ignored in a LIVE run. |
 | `--state-dir DIR` | `state` | |
 | `--reports-dir DIR` | `reports` | |
 | `--logs-dir DIR` | `logs` | |
@@ -1035,7 +1036,9 @@ sends, and reports, exactly the commands a live run would: the captain transfer 
 read; the revert's parts their `-election true` on every member, the bootstrap and one status read;
 the sync check and the scheduling wait one read; a StreamSets action its call and one
 status read. Only the waits and the checks of the answers are skipped (no polling, no
-90 s settle).
+90 s settle). Each action instead holds for the dry run's pace (`--dry-run-seconds`, or
+**Seconds per action** in the GUI; default 10, 0 = at once), so the run looks like a
+live one; a stop cuts the hold short.
 
 The terminal (`auto-patchinator run`) and the GUI (`auto-patchinator gui`, **Patch
 wave** tab) drive the very same run (`app/session.py`, see
@@ -1162,7 +1165,9 @@ pushing `N` higher than 3 on a live wave.
    is saved (see [§4.2](#42-credentials-env)).
 3. **Set up the run** on the **Patch wave** tab: pick the month's plan (the files in
    `plans/`; **Upload .xlsx** or drop a file on the page to add one), choose **Dry run**
-   or **LIVE**, how many hosts at once (default 3), and, if ever needed, the team filter.
+   or **LIVE**, how many hosts at once (default 3), for a dry run the **seconds per
+   action** (default 10, so it looks like a real run; 0 = at once), and, if ever needed,
+   the team filter.
    The lamp in the page header always shows which mode is selected.
 4. **Resolve plan** shows what the plan resolves to: every step with its hosts and
    actions, a *by hand* badge on what you will do yourself, and notes — warnings from

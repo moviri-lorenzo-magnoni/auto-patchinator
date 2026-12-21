@@ -304,6 +304,7 @@ class RunEngine:
         splunk_api_credentials=None,
         streamsets_api_credentials=None,
         heartbeat_interval: float = HEARTBEAT_INTERVAL_SECONDS,
+        dry_run_seconds: float = 0.0,
     ) -> None:
         self._plans = {p.excel_step: p for p in run_plan}
         self._order = [p.excel_step for p in run_plan]
@@ -327,6 +328,9 @@ class RunEngine:
         self._streamsets_api_credentials = streamsets_api_credentials
         self._max_parallel_hosts = max(1, max_parallel_hosts)
         self._heartbeat_interval = heartbeat_interval
+        # A dry run's pace: each action holds this long (a stop cuts it short), so the
+        # front ends show it running as they would in a live run. 0 = at once (tests).
+        self._dry_run_seconds = max(0.0, dry_run_seconds)
         # None = not decided yet; asked once, the first time clean_kvstore comes up,
         # then applied to every later one this run (_confirm_kvstore_clean).
         self._kvstore_clean_decision: bool | None = None
@@ -671,6 +675,8 @@ class RunEngine:
             action.identity.value if action.identity else "-",
             self._dry_run, action.command,
         )
+        if self._dry_run and self._dry_run_seconds:
+            self._stop.wait(self._dry_run_seconds)
         try:
             if action.kind == ActionKind.WAIT:
                 if not self._dry_run:
