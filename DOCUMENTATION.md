@@ -456,7 +456,9 @@ running wave first finishes the actions in flight and keeps its progress for a r
 | `--logs-dir DIR` | `logs` | |
 
 The run options (dry run or LIVE, hosts at once, team filter) are chosen on the page,
-not on the command line.
+not on the command line. So is the colour theme: **Theme** in the header cycles
+*auto* (follow the system's light or dark setting), *dark* and *light*; the choice is
+kept in that browser.
 
 ---
 
@@ -785,9 +787,14 @@ it the same answer at once — except "keep the progress?", which is still asked
 needs no proceed card (starting it was the confirmation); a LIVE run still gets one,
 after the pretest.
 
-**`ui/web/static/`** — `index.html`, `app.js`, `app.css`: one page, plain JavaScript, no
-CDN or external resource. Every element is built with `textContent`, so host output is
-never interpreted as HTML.
+**`ui/web/static/`** — `index.html`, `app.js`, `app.css`, `theme.js`: one page, plain
+JavaScript, no CDN or external resource. Every element is built with `textContent`, so
+host output is never interpreted as HTML. Colours are CSS variables in `app.css`: the
+light set on `:root`, the dark one on `:root[data-theme="dark"]`. `theme.js` is loaded
+blocking in `<head>` (the CSP forbids inline script) and sets `data-theme` before the
+first paint, from the choice saved in `localStorage` (`ap-theme`) or else the system's
+`prefers-color-scheme`; the header's **Theme** button cycles auto, dark, light. Only the
+server's whitelist of static files is served (`_STATIC` in `server.py`).
 
 ### 6.11 `executor/ssh.py`
 

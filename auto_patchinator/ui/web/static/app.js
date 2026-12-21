@@ -1088,7 +1088,33 @@
     source.onerror = () => { S.connection = "lost"; schedule(); };
   }
 
+  // -------------------------------------------------------------- theme --
+  // Cycles auto -> dark -> light; theme.js applies it and remembers it in this browser.
+  const THEME_NEXT = { auto: "dark", dark: "light", light: "auto" };
+
+  function renderThemeSwitch() {
+    const btn = $("theme-switch");
+    if (!btn || !window.apTheme) return;
+    const pref = window.apTheme.preference();
+    btn.textContent = "Theme: " + pref;
+    btn.title = pref === "auto"
+      ? "Colour theme follows the system. Click for dark"
+      : "Colour theme: " + pref + ". Click for " + THEME_NEXT[pref];
+  }
+
+  function wireTheme() {
+    const btn = $("theme-switch");
+    if (!btn) return;
+    if (!window.apTheme) { btn.hidden = true; return; }
+    btn.addEventListener("click", () => {
+      window.apTheme.set(THEME_NEXT[window.apTheme.preference()] || "auto");
+      renderThemeSwitch();
+    });
+    renderThemeSwitch();
+  }
+
   async function init() {
+    wireTheme();
     wire();
     try {
       S.status = await api("GET", "/api/status");

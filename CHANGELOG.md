@@ -10,7 +10,8 @@
 - New `auto-patchinator gui`: a local web page that runs a wave, the health check and the connectivity
   check, and edits the `.env` logins. It is served on 127.0.0.1 only and the link it prints carries an
   access token. The terminal stays a full front end: `run`, `check-connectivity` and `health-check`
-  work as before, and both front ends drive the same run session.
+  work as before, and both front ends drive the same run session. The page has a light and a dark
+  theme: it follows the system until **Theme** in the header picks one (remembered in that browser).
 - The test environment is gone: `inventory/hosts.yaml` lists production only, `--environment` is
   removed, and an inventory that still has an `environments:` block or a host `environment:` key is
   refused instead of silently mixing test hosts into production.

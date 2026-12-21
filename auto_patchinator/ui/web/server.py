@@ -64,7 +64,11 @@ DEFAULT_PORT = 8765
 MAX_PARALLEL_HOSTS = 25
 MAX_PLAN_UPLOAD_BYTES = 25 * 1024 * 1024
 _PLAN_NAME = re.compile(r"\w[\w .()+-]{0,150}\.xlsx", re.ASCII | re.IGNORECASE)
-_STATIC = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8"}
+_STATIC = {
+    "app.js": "text/javascript; charset=utf-8",
+    "theme.js": "text/javascript; charset=utf-8",
+    "app.css": "text/css; charset=utf-8",
+}
 _SECURITY_HEADERS = (
     ("content-security-policy",
      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "

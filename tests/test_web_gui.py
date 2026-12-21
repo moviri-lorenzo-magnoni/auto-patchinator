@@ -96,6 +96,11 @@ def test_a_cross_origin_change_is_refused(client):
 
 def test_only_the_known_static_files_are_served(client):
     assert client.get("/static/app.css").status_code == 200
+    theme = client.get("/static/theme.js")
+    assert theme.status_code == 200 and theme.headers["content-type"].startswith("text/javascript")
+    # theme.js runs blocking in <head>, before the stylesheet, so the page never flashes the wrong theme
+    page = client.get("/").text
+    assert page.index('src="/static/theme.js"') < page.index('href="/static/app.css"')
     assert client.get("/static/index.html").status_code == 404
     assert client.get("/static/..%2F..%2Fserver.py").status_code == 404
 
