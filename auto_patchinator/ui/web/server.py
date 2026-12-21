@@ -228,6 +228,11 @@ class _Gui:
     def busy(self) -> bool:
         return self.activity is not None and self.activity.status == "running"
 
+    @property
+    def closing(self) -> bool:
+        """Ctrl+C was pressed: open event streams end so that uvicorn can stop."""
+        return self.server is not None and bool(getattr(self.server, "should_exit", False))
+
     def refuse_if_busy(self) -> None:
         if self.busy():
             raise HTTPException(409, f"A {self.activity.kind} is already running - wait for it to finish.")
@@ -611,7 +616,7 @@ def create_app(config: GuiConfig) -> FastAPI:
                 for event_id, payload in batch:
                     yield f"id: {event_id}\ndata: {json.dumps(payload, default=str)}\n\n"
                     after = event_id
-                if not follow:
+                if not follow or gui.closing:
                     return
                 if batch:
                     idle = 0.0
@@ -637,8 +642,18 @@ def _bind(port: int) -> socket.socket:
     """A socket on 127.0.0.1:port; the default port falls back to a free one when taken."""
     for candidate in ((port, 0) if port == DEFAULT_PORT else (port,)):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # A quick restart must not wait for the last session's TIME_WAIT connections. On
+        # Windows SO_REUSEADDR would let another program take over the port, so there the
+        # exclusive-use option is the safe one (and TIME_WAIT does not block a bind).
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", candidate))
+            # Listening before the link is printed: a request that arrives while uvicorn is
+            # still starting waits in the backlog instead of being refused.
+            sock.listen(128)
             return sock
         except OSError:
             sock.close()
@@ -676,4 +691,8 @@ def serve(
           "Ctrl+C stops the GUI (a running wave first finishes the actions in flight).", flush=True)
     if open_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
-    server.run(sockets=[sock])
+    try:
+        server.run(sockets=[sock])
+    except KeyboardInterrupt:
+        pass  # uvicorn re-raises Ctrl+C after its own orderly shutdown (see _Gui.shutdown)
+    print("GUI stopped.", flush=True)
