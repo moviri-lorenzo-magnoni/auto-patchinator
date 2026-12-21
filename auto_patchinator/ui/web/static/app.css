@@ -39,6 +39,7 @@
   --bar-bg: #1c2b33; --bar-fg: #eef3f1; --bar-rule: transparent;
   --lamp-neutral: #34474f; --lamp-live: #7d1810;
   --drop-bg: rgba(231, 236, 234, 0.94);
+  --drawer-shadow: -8px 0 24px rgba(28, 43, 51, 0.10);
 
   --font-sign: "Bahnschrift", "DIN Alternate", "DIN 2014", "Barlow", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
   --font-text: "Segoe UI", system-ui, -apple-system, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
@@ -74,6 +75,7 @@
   --bar-bg: #0d1316; --bar-fg: #e2e9e7; --bar-rule: #263136;
   --lamp-neutral: #2a383e; --lamp-live: #6f150e;
   --drop-bg: rgba(20, 27, 31, 0.94);
+  --drawer-shadow: none;
 }
 
 * { box-sizing: border-box; }
@@ -91,6 +93,7 @@ p { margin: 0; }
 code, pre, kbd { font-family: var(--font-code); font-size: 13px; }
 code { background: var(--code-bg); padding: 0 4px; border-radius: 2px; }
 [hidden] { display: none !important; }
+.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -319,7 +322,8 @@ input:focus, select:focus { border-color: var(--ink); }
 .scope { background: var(--panel); border: 1px solid var(--hairline); border-radius: 4px; padding: var(--s2) var(--s3); }
 .scope h4 { font-size: 14px; margin-bottom: var(--s1); }
 .scope ol { margin: 0; padding-left: 1.3em; font-size: 14px; }
-.badge { font: 500 12px var(--font-sign); padding: 0 4px; border-radius: 4px; margin-left: var(--s1); white-space: nowrap; }
+.badge { font: 500 12px var(--font-sign); padding: 0 4px; border-radius: 4px; margin-left: var(--s1); white-space: nowrap; display: inline-flex; align-items: center; gap: var(--s1); vertical-align: 1px; }
+.badge .icon { width: 12px; height: 12px; }
 .badge.manual { background: var(--hand-bg); color: var(--hand); }
 .badge.live { background: var(--stop-bg); color: var(--stop); }
 
@@ -366,22 +370,43 @@ input:focus, select:focus { border-color: var(--ink); }
 .lane h3 { font-size: 15px; margin-bottom: var(--s2); overflow-wrap: anywhere; }
 .lane.group h3 { color: var(--ink-2); }
 .acts { list-style: none; margin: 0; padding: 0; }
-.act { position: relative; display: grid; grid-template-columns: 16px 1fr auto; gap: var(--s2); align-items: start; padding: 4px 0; font-size: 14px; }
-.act .glyph { position: relative; z-index: 1; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rule); margin-top: 4px; }
-/* A host's actions run one after the other: a line joins each dot to the next,
-   from the bottom of this dot (4 + 4 + 12 px down) to the top of the next one. */
+/* Each action is a row you can open (the detail panel). The row bleeds 8 px into the
+   lane's padding so its hover surface has room; the glyph column stays where it was. */
+.act {
+  position: relative;
+  display: grid; grid-template-columns: 16px 1fr auto; gap: var(--s2); align-items: start;
+  margin: 0 calc(-1 * var(--s2)); padding: 4px var(--s2);
+  border-radius: 4px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.act:hover { background: var(--hover); }
+.act[aria-current="true"] { background: var(--enamel); box-shadow: inset 0 0 0 1px var(--hairline); }
+.act:focus-visible { outline-offset: 0; }
+.act .glyph { position: relative; z-index: 1; width: 12px; height: 12px; margin: 4px 2px 0; border-radius: 50%; border: 2px solid var(--rule); }
+.act .glyph.hand { width: 16px; height: 16px; margin: 2px 0 0; border: 0; border-radius: 0; color: var(--ink-2); display: flex; }
+/* A host's actions run one after the other: a line joins each dot to the next, down
+   the middle of the glyph column (8 px padding + 8 px), from below this glyph to the
+   top of the next one (4 px padding + 4 px margin). */
 .act:not(:last-child)::before {
   content: "";
   position: absolute;
-  left: 5px; top: 20px; bottom: -8px;
+  left: 15px; top: 20px; bottom: -8px;
   width: 2px;
   background: var(--rule);
 }
+.act.by-hand:not(:last-child)::before { top: 22px; }  /* below the 16 px hand (4 + 2 + 16) */
 .act[data-status="running"] .glyph { border-color: var(--dry); background: var(--dry); }
 .act[data-status="success"] .glyph { border-color: var(--go); background: var(--go); }
 .act[data-status="failed"] .glyph { border-color: var(--stop); background: var(--stop); }
 .act[data-status="skipped"] .glyph { border-color: var(--skip); background: transparent; border-style: dashed; }
 .act[data-status="waiting"] .glyph { border-color: var(--hand); background: var(--hand); }
+.act .glyph.hand { background: none; }
+.act[data-status="running"] .glyph.hand { color: var(--dry); }
+.act[data-status="success"] .glyph.hand { color: var(--go); }
+.act[data-status="failed"] .glyph.hand { color: var(--stop); }
+.act[data-status="skipped"] .glyph.hand { color: var(--skip); }
+.act[data-status="waiting"] .glyph.hand { color: var(--hand); }
 .act[data-status="pending"] .name { color: var(--ink-2); }
 .act[data-status="running"] .name { color: var(--dry); }
 .act .meta { color: var(--ink-2); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -404,6 +429,9 @@ input:focus, select:focus { border-color: var(--ink); }
 .question.failure { --lamp: var(--stop); border-color: var(--stop); background: var(--stop-bg); }
 .question h3 { font-size: 17px; display: flex; align-items: center; gap: var(--s2); }
 .question h3::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--lamp); }
+.question h3.with-icon { gap: var(--s1); }
+.question h3.with-icon::before { display: none; }
+.question h3 .icon { color: var(--lamp); }
 .question > :not(h3) { margin-left: 20px; }  /* text lines up after the lamp (12 + 8 px) */
 .question .where { color: var(--ink-2); font-size: 14px; margin-top: var(--s1); }
 .question p, .question pre { margin-top: var(--s2); max-width: 90ch; }
@@ -486,6 +514,84 @@ table.results pre { margin: var(--s1) 0 0; white-space: pre-wrap; font-size: 12p
 .appearance { margin-top: var(--s7); padding-top: var(--s5); border-top: 1px solid var(--hairline); max-width: 860px; }
 .appearance h2 { margin-top: 0; }
 .appearance .field { margin-top: var(--s4); }
+
+/* ------------------------------------------------------------ detail panel -- */
+
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0;
+  width: min(480px, 100vw);
+  display: flex; flex-direction: column;
+  background: var(--panel);
+  border-left: 1px solid var(--hairline);
+  box-shadow: var(--drawer-shadow);
+  z-index: 6;
+}
+.drawer-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s4);
+  padding: var(--s4) var(--s5);
+  border-bottom: 1px solid var(--hairline);
+}
+.drawer-where { font-size: 13px; color: var(--ink-2); }
+.drawer-head h2 { margin: var(--s1) 0 0; font-size: 20px; display: flex; align-items: center; gap: var(--s2); }
+.drawer-head h2:focus { outline: none; }
+.drawer-body { flex: 1; overflow-y: auto; padding: var(--s4) var(--s5) var(--s6); }
+.drawer-body h3 { font-size: 15px; margin-top: var(--s5); }
+.drawer-body h4 { font-size: 14px; color: var(--ink-2); margin-top: var(--s4); }
+.drawer-body .why { color: var(--ink-2); font-size: 14px; margin-top: var(--s3); }
+.drawer-body .muted { color: var(--ink-2); font-size: 14px; margin-top: var(--s2); }
+.facts { display: grid; grid-template-columns: 96px 1fr; gap: var(--s1) var(--s4); margin: 0; font-size: 14px; }
+.facts dt { color: var(--ink-2); }
+.facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.state-word { font-weight: 500; }
+.state-word[data-status="success"] { color: var(--go); }
+.state-word[data-status="failed"] { color: var(--stop); }
+.state-word[data-status="running"] { color: var(--dry); }
+.state-word[data-status="waiting"] { color: var(--hand); }
+.state-word[data-status="skipped"] { color: var(--ink-2); }
+.by-hand-word { display: inline-flex; align-items: center; gap: var(--s2); }
+.by-hand-word .icon { color: var(--hand); }
+.cmd-plan {
+  margin: var(--s2) 0 0; padding: var(--s2) var(--s3);
+  font: 13px/1.5 var(--font-code);
+  background: var(--code-bg); border-radius: 4px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.cmds { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: var(--s2); }
+.cmd { background: var(--field); border: 1px solid var(--hairline); border-radius: 4px; padding: var(--s2) var(--s3); }
+.cmd-head { display: flex; align-items: center; gap: var(--s2); font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.cmd-head .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--rule); }
+.cmd[data-state="ok"] .dot { background: var(--go); }
+.cmd[data-state="failed"] .dot, .cmd[data-state="error"] .dot { background: var(--stop); }
+.cmd[data-state="running"] .dot { background: var(--dry); }
+.cmd-head .result { margin-left: auto; font: 500 13px var(--font-sign); color: var(--ink-2); }
+.cmd[data-state="ok"] .result { color: var(--go); }
+.cmd[data-state="failed"] .result, .cmd[data-state="error"] .result { color: var(--stop); }
+.cmd[data-state="running"] .result { color: var(--dry); }
+.cmd-line { margin: var(--s1) 0 0; font: 13px/1.5 var(--font-code); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd-error { margin-top: var(--s1); color: var(--stop); font-size: 13px; }
+.cmd-none { margin-top: var(--s1); color: var(--ink-2); font-size: 13px; }
+.cmd-out { margin-top: var(--s1); }
+.cmd-out summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.cmd-out pre {
+  margin: var(--s1) 0 0; padding: var(--s2);
+  max-height: 240px; overflow: auto;
+  font: 12px/1.5 var(--font-code);
+  background: var(--code-bg); border-radius: 4px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.progress-lines { margin: var(--s2) 0 0; padding-left: 1.2em; font-size: 13px; }
+.progress-lines .bad { color: var(--stop); }
+/* Beyond phone width the header stays in view (its lamp says dry run or LIVE) and the
+   panel opens below it; on a narrow screen the panel covers the page. */
+@media (min-width: 901px) {
+  .bar { position: sticky; top: 0; z-index: 7; height: 52px; }
+  .drawer { top: 52px; }
+  .rail { top: calc(52px + var(--s3)); max-height: calc(100vh - 52px - var(--s5)); }
+}
+/* wide screens: the page makes room for the panel instead of sitting under it */
+@media (min-width: 1440px) {
+  body.drawer-open main { padding-right: calc(480px + var(--s5)); }
+}
 
 .drop-hint {
   position: fixed; inset: var(--s4);

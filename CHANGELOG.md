@@ -20,6 +20,9 @@
   A polish pass keeps colour for states only (neutral Stop/Start labels, links, focus and
   selections; grey SKIP), uses hairline card edges, 3:1 input borders, and question cards with
   the state lamp before the title instead of a thick coloured stripe.
+  Actions done by hand show a hand icon (lanes, plan preview, question card). Every action opens a
+  detail panel on the right: timing (or "to be done" with its planned commands), attempts, and each
+  command it sent with host, time, exit code and output, from the new `CommandRun` events.
 - The test environment is gone: `inventory/hosts.yaml` lists production only, `--environment` is
   removed, and an inventory that still has an `environments:` block or a host `environment:` key is
   refused instead of silently mixing test hosts into production.

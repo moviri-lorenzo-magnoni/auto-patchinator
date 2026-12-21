@@ -52,7 +52,9 @@ resume an incomplete run of the same plan (`store.state_matches_plan`; a mismatc
 state file is kept -> `runner/engine.py:RunEngine` -> after a stop, keep or discard the progress -> markdown report.
 
 **Engine and operators.** `RunEngine` never prints or reads input: it emits events and asks questions through an
-`Operator` (`runner/operator.py`: event dataclasses, answer enums, `failure_details`). Front ends:
+`Operator` (`runner/operator.py`: event dataclasses, answer enums, `failure_details`). Every connection the
+engine opens is wrapped (`_RecordingConnection`) so each command an action sends becomes a `CommandRun` event
+(start and end, output cleaned, secrets masked): the GUI's action detail panel. Front ends:
 - `ui/terminal.py:TerminalOperator`: the console (0.1's automatic-mode look, with a "still running (Ns)" line every
   30 s while several hosts run).
   One console lock serializes output and prompts: while a host waits on an answer the others keep working and only

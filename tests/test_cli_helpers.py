@@ -81,6 +81,10 @@ def test_describe_plan_lists_every_action_with_scope_index_and_manual_flags(plan
     send_mail = stop["actions"][-1]
     assert send_mail["manual"] is True and send_mail["forced_manual"] is False
     assert all(a["description"] for a in stop["actions"])
+    # what a plain action will send is known before it runs; a manual one sends nothing
+    assert send_mail["planned_commands"] == []
+    plain = [a for a in stop["actions"] if a["kind"] == "plain"]
+    assert plain and all(len(a["planned_commands"]) == 1 for a in plain)
 
 
 def test_host_categories_name_site_and_role_in_order_of_appearance():

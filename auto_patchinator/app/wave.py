@@ -123,6 +123,16 @@ def host_categories(hostnames, inventory: Inventory) -> list[str]:
     return out
 
 
+def _planned_commands(action) -> list[str]:
+    """What a plain or interactive action will send, for the GUI before it runs. The
+    other kinds build their commands at run time (they are reported as they run)."""
+    if action.kind == ActionKind.PLAIN and action.command:
+        return [action.command]
+    if action.kind == ActionKind.INTERACTIVE and action.script:
+        return [" ; ".join(step.send for step in action.script)]
+    return []
+
+
 def describe_plan(
     run_plan: list[RunStepPlan],
     inventory: Inventory,
@@ -153,6 +163,7 @@ def describe_plan(
                         inventory, scope, action, splunk_api_credentials, streamsets_api_credentials
                     ),
                     "description": ACTION_DESCRIPTIONS.get(action.name) or action.note or "",
+                    "planned_commands": _planned_commands(action),
                 })
         steps.append({
             "step": step_plan.excel_step,

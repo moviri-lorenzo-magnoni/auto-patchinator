@@ -21,6 +21,8 @@ Per step: pre-group actions (sequential) -> per-host actions -> post-group actio
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import itertools
 import logging
 import threading
 import time
@@ -31,6 +33,7 @@ from auto_patchinator.actions.sequences import splunk_bin_for
 from auto_patchinator.actions.types import Action, ActionKind, Identity
 from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.executor import streamsets_api
+from auto_patchinator.executor.ssh import EXIT_MARKER, PROMPT_MARKER
 from auto_patchinator.executor.splunk_cli import (
     RESYNC_SUBCOMMAND,
     find_member,
@@ -46,6 +49,7 @@ from auto_patchinator.runner.operator import (
     ActionHeartbeat,
     ActionProgress,
     ActionStarted,
+    CommandRun,
     Event,
     FailureAnswer,
     KvstoreAnswer,
@@ -154,6 +158,93 @@ class _HostConnections:
             self.drop(identity)
 
 
+# The action whose commands the current thread is sending: (step, scope, index, action
+# name, attempt). Set around each attempt (_attempt_with_retry) and copied into the
+# captain fan-out's pool threads, so _RecordingConnection knows what a command is for.
+_COMMAND_CONTEXT: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("ap_command_context", default=None)
+
+_OUTPUT_TAIL_LINES = 80
+_OUTPUT_TAIL_CHARS = 8000
+
+
+def display_output(raw: str | None, secret: str | None = None) -> str:
+    """A command's output as the GUI shows it: the shell's markers (the echoed command
+    line carries the exit-code marker) dropped, a secret masked, the last lines only."""
+    text = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    if secret:
+        text = text.replace(secret, "********")
+    lines = [line for line in text.split("\n") if PROMPT_MARKER not in line and EXIT_MARKER not in line]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    tail = "\n".join(lines[-_OUTPUT_TAIL_LINES:])
+    return tail[-_OUTPUT_TAIL_CHARS:]
+
+
+class _RecordingConnection:
+    """A Connection that reports every command it runs as CommandRun events, for the
+    action in progress on the calling thread (_COMMAND_CONTEXT); outside an action
+    (execute_action from SKY/tools) it reports nothing. A failed connect is reported
+    too: it is the one result an operator most needs to see."""
+
+    def __init__(self, inner: Connection, hostname: str, identity, emit, next_seq) -> None:
+        self._inner = inner
+        self._hostname = hostname
+        self._identity = identity.value if hasattr(identity, "value") else str(identity)
+        self._emit = emit
+        self._next_seq = next_seq
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def connect(self) -> None:
+        try:
+            self._inner.connect()
+        except Exception as exc:
+            ctx = _COMMAND_CONTEXT.get()
+            if ctx is not None:
+                started = now_iso()
+                self._emit(CommandRun(*ctx, self._next_seq(), self._hostname, self._identity,
+                                      f"(log in to {self._hostname} as {self._identity})", "error",
+                                      started, finished_at=started, error=_first_line(exc)))
+            raise
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def run_plain(self, command: str, timeout: float = 60):
+        return self._run(command, None, lambda: self._inner.run_plain(command, timeout=timeout))
+
+    def run_plain_with_secret(self, command: str, secret: str, timeout: float = 60):
+        return self._run(command, secret, lambda: self._inner.run_plain_with_secret(command, secret, timeout=timeout))
+
+    def run_interactive(self, script, timeout: float = 60):
+        rendered = " ; ".join(step.send for step in script)
+        return self._run(rendered, None, lambda: self._inner.run_interactive(script, timeout=timeout))
+
+    def _run(self, command: str, secret: str | None, call):
+        ctx = _COMMAND_CONTEXT.get()
+        if ctx is None:
+            return call()
+        seq, started = self._next_seq(), now_iso()
+        head = (*ctx, seq, self._hostname, self._identity, command)
+        self._emit(CommandRun(*head, "running", started))
+        try:
+            result = call()
+        except Exception as exc:
+            self._emit(CommandRun(*head, "error", started, finished_at=now_iso(), error=_first_line(exc)))
+            raise
+        self._emit(CommandRun(*head, "done", started, finished_at=now_iso(), exit_code=result.exit_code,
+                              output=display_output(result.output, secret)))
+        return result
+
+
+def _first_line(exc: Exception) -> str:
+    text = str(exc).strip()
+    return text.splitlines()[0] if text else type(exc).__name__
+
+
 def _has_api_credentials(credentials) -> bool:
     return bool(credentials and credentials.username and credentials.password)
 
@@ -213,7 +304,8 @@ class RunEngine:
         self._order = [p.excel_step for p in run_plan]
         self.state = state
         self._state_dir = state_dir
-        self._connection_factory = connection_factory
+        self._command_seq = itertools.count(1)
+        self._connection_factory = self._recording(connection_factory)
         self._inventory = inventory
         self._operator: Operator = operator or SilentOperator()
         self._dry_run = dry_run
@@ -266,6 +358,13 @@ class RunEngine:
     # ------------------------------------------------------------------
     # Plumbing
     # ------------------------------------------------------------------
+
+    def _recording(self, factory: ConnectionFactory) -> ConnectionFactory:
+        """Every connection the engine opens reports its commands (CommandRun)."""
+        def make(hostname, identity, role, **kwargs):
+            inner = factory(hostname=hostname, identity=identity, role=role, **kwargs)
+            return _RecordingConnection(inner, hostname, identity, self._emit, lambda: next(self._command_seq))
+        return make
 
     def _emit(self, event: Event) -> None:
         # A front-end bug must never break a run that is touching production nodes.
@@ -501,8 +600,13 @@ class RunEngine:
         while True:
             started = time.monotonic()
             self._emit(ActionStarted(self._current_step, scope, index, action.name, action_label(action), animate))
-            with self._heartbeat(scope, index, action, animate):
-                self._execute(scope, action, action_state, connections=connections)
+            attempt = len(action_state.history) + 1  # earlier failed attempts are archived there
+            token = _COMMAND_CONTEXT.set((self._current_step, scope, index, action.name, attempt))
+            try:
+                with self._heartbeat(scope, index, action, animate):
+                    self._execute(scope, action, action_state, connections=connections)
+            finally:
+                _COMMAND_CONTEXT.reset(token)
             elapsed = time.monotonic() - started
             if action_state.status == ActionStatus.SUCCESS:
                 self._finished(scope, index, action, "success", "executed", elapsed=elapsed)
@@ -817,8 +921,12 @@ class RunEngine:
             return []
         failures = []
         with ThreadPoolExecutor(max_workers=self._max_parallel_hosts) as pool:
+            # Each worker runs in a copy of this thread's context, so its commands are
+            # reported for this action (_COMMAND_CONTEXT); one copy per task, since a
+            # context cannot be entered by two threads at once.
             futures = {
-                pool.submit(self._run_captain_config_command, scope, action, h, command, secret): h
+                pool.submit(contextvars.copy_context().run,
+                            self._run_captain_config_command, scope, action, h, command, secret): h
                 for h in other_members
             }
             for future in as_completed(futures):

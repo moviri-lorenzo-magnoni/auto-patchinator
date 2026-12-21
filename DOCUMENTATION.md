@@ -876,6 +876,7 @@ engine, the session, the pretest and the checks emit them, the front ends render
 | `ActionHeartbeat` (`action_heartbeat`) | Every 30 s while an action is still running, with the elapsed seconds. |
 | `ActionProgress` (`action_progress`) | A progress line from inside a long multi-host action (captain transfer/revert). |
 | `ActionFinished` (`action_finished`) | An action ends: `status` success / skipped / failed, `via` executed / manual / operator / declined, elapsed time, error and output tail on failure. |
+| `CommandRun` (`command`) | One command an action sent, twice with the same `seq`: when it starts (`running`) and when it ends (`done` with the exit code and the cleaned last 80 lines of output, or `error` when it raised, a failed login included). Carries the attempt and the host it ran on (a captain transfer touches other hosts). The engine wraps every connection it opens (`_RecordingConnection`) and tags commands with the action through a context variable, copied into the captain fan-out's threads. A secret is never in `command` (`$AP_SECRET`) and is masked in the output. The terminal ignores it; the GUI's detail panel shows it. |
 | `CheckSection` (`check_section`) | A block of check results starts (pretest, connectivity, health-check group). |
 | `CheckLine` (`check_line`) | One check result: scope, status (OK / FAIL / SKIP / WARN), label, detail. |
 | `RunStarted` (`run_started`) | The run's state is chosen: run id, resumed or fresh, dry run or not, and the actions a resumed run had already finished. |
@@ -1165,9 +1166,15 @@ pushing `N` higher than 3 on a live wave.
    to look at it, **Follow the current step** to come back. The step view shows a lane
    for the group actions before, one per host, and one for the group actions after, with
    each action's state and time (and the captain transfer/revert's progress lines); a
-   line joins a lane's dots because its actions run one after the other. Colours: green
-   done, blue running, violet waiting for you (a question, or an action done by hand),
-   red failed, amber only for warnings. The log underneath has every message.
+   line joins a lane's dots because its actions run one after the other. An action done
+   by hand shows a hand instead of a dot. Colours: green done, blue running, violet
+   waiting for you (a question, or an action done by hand), red failed, amber only for
+   warnings. The log underneath has every message.
+   **Click an action** (or Enter on it) for its detail panel on the right: its status,
+   when it started and finished (or *To be done*, with the commands it will send), the
+   attempts, and every command it sent with where it ran, the time, the exit code and
+   the last 80 lines of output (a failed command's output opens by itself). A step done
+   by hand shows its note, or the command to run by hand. Esc or **Close** shuts it.
 7. **Answer the questions.** Each question is a violet card below the steps (red for a
    failure); while one is open, the step view has a button that jumps to it. A manual
    step (**Done** / **Skip it** / **Stop the run**, with the instructions, the reason,

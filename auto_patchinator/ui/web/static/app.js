@@ -31,6 +31,31 @@
     return el;
   }
 
+  // Line icons drawn like lucide's (ISC licence): 24-unit box, round strokes in currentColor.
+  // Built through the DOM like everything else (no innerHTML).
+  const ICONS = {
+    hand: [
+      "M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2",
+      "M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2",
+      "M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8",
+      "M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15",
+    ],
+  };
+  function icon(name) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", `icon icon-${name}`);
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    for (const d of ICONS[name]) {
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+    }
+    return svg;
+  }
+
   // ------------------------------------------------------------------ API --
 
   class ApiError extends Error {
@@ -88,6 +113,7 @@
     run: freshRun(),
     checks: { "health-check": freshChecks(), connectivity: freshChecks() },
     connection: "ok",
+    drawer: { key: null, sig: "", open: new Map() }, // the action shown in the detail panel
   };
 
   const busy = () => !!(S.activity && S.activity.status === "running");
@@ -108,6 +134,7 @@
       S.activity = { id: e.activity, kind: e.kind, params: e.params, status: "running", started_at: e.ts, stopping };
       if (e.kind === "run") {
         S.run = freshRun();
+        S.drawer.key = null;
         S.run.params = e.params;
         S.setupVisible = false;
         renderedQuestions = "";
@@ -156,20 +183,30 @@
         R.next[e.step] = e.next_preview;
         if (R.follow) R.view = e.step;
         break;
-      case "action_started":
-        update(R, e, { status: "running", started: e.ts, error: null, progress: [] });
+      case "action_started": {
+        const a = findAction(R, e.step, e.scope, e.index, e.action);
+        if (a) update(R, e, { status: "running", started: e.ts, startedAt: e.ts, finishedAt: null, error: null, progress: [], attempts: a.attempts + 1 });
         break;
+      }
+      case "command": {
+        const a = findAction(R, e.step, e.scope, e.index, e.action);
+        if (a) {
+          a.commands.set(e.seq, { ...(a.commands.get(e.seq) || {}), ...e });
+          a.rev += 1;
+        }
+        break;
+      }
       case "action_heartbeat":
         update(R, e, { heartbeat: e.elapsed });
         break;
       case "action_progress": {
         const a = findAction(R, e.step, e.scope, e.index, e.action);
-        if (a) a.progress.push({ text: e.message, ok: e.ok });
+        if (a) { a.progress.push({ text: e.message, ok: e.ok }); a.rev += 1; }
         R.log.push({ ts: e.ts, level: e.ok ? "info" : "error", text: `[${scopeName(e.scope)}] ${e.message}` });
         break;
       }
       case "action_finished":
-        update(R, e, { status: e.status, via: e.via, elapsed: e.elapsed, error: e.error, started: null, dry: e.dry_run });
+        update(R, e, { status: e.status, via: e.via, elapsed: e.elapsed, error: e.error, started: null, dry: e.dry_run, finishedAt: e.ts, outputTail: e.output_tail || [] });
         if (e.status === "failed") {
           R.log.push({ ts: e.ts, level: "error", text: `[${scopeName(e.scope)}] ${e.label} failed: ${e.error || ""}` });
         }
@@ -197,7 +234,7 @@
       const lanes = new Map();
       for (const a of st.actions) {
         const key = actKey(st.step, a.scope, a.index);
-        R.actions.set(key, { ...a, step: st.step, key, status: "pending", progress: [] });
+        R.actions.set(key, { ...a, step: st.step, key, status: "pending", progress: [], commands: new Map(), attempts: 0, rev: 0 });
         if (!lanes.has(a.scope)) lanes.set(a.scope, []);
         lanes.get(a.scope).push(key);
       }
@@ -219,14 +256,18 @@
 
   function update(R, e, fields) {
     const a = findAction(R, e.step, e.scope, e.index, e.action);
-    if (a) Object.assign(a, fields);
+    if (a) { Object.assign(a, fields); a.rev += 1; }
   }
 
   function setWaiting(R, q, on) {
     let a = null;
     if (q.kind === "manual" || q.kind === "failure") a = findAction(R, q.step ?? R.current, q.scope, null, q.action);
     else if (q.kind === "kvstore") a = findAction(R, R.current, q.scope, null, "clean_kvstore");
-    if (a) a.waiting = on;
+    if (a) {
+      a.waiting = on;
+      if (on) { a.question = q; a.askedAt = q.ts; } // kept after the answer: its note and command
+      a.rev += 1;
+    }
   }
 
   function stepState(R, st) {
@@ -253,6 +294,7 @@
     if (S.tab === "run") renderRunTab();
     else if (S.tab === "health") renderChecksTab("health-check", "hc");
     else if (S.tab === "connectivity") renderChecksTab("connectivity", "cc");
+    renderDrawer(S.run);
   }
 
   const KIND_NAMES = { run: "patch wave", "health-check": "health check", connectivity: "connectivity check" };
@@ -411,7 +453,7 @@
       return h("button", { class: cls, onclick: (ev) => answer(q, choice, ev.currentTarget) }, labels[choice] || choice);
     });
     return h("article", { class: `question ${q.kind}`, "aria-label": title },
-      h("h3", { text: title }),
+      q.kind === "manual" ? h("h3", { class: "with-icon" }, icon("hand"), title) : h("h3", { text: title }),
       where ? h("p", { class: "where", text: where }) : null,
       body,
       h("div", { class: "row" }, buttons, h("span", { class: "inline-status" })),
@@ -491,6 +533,8 @@
 
   function renderStepView(R) {
     const view = $("step-view");
+    const active = document.activeElement;
+    const focusedKey = active && active.classList && active.classList.contains("act") ? active.dataset.key : null;
     const st = R.steps.find((s) => s.step === R.view) || R.steps.find((s) => s.step === R.current) || null;
     if (!st) {
       const waitingText = R.finished ? "" : R.params && !R.params.dry_run ? "Running the pretest" : "Starting";
@@ -520,6 +564,10 @@
         : null,
       h("div", { class: "lanes" }, lanes),
     );
+    if (focusedKey) {
+      const again = view.querySelector(`li.act[data-key="${CSS.escape(focusedKey)}"]`);
+      if (again) again.focus();
+    }
   }
 
   // The question cards sit below the steps: this brings the first one into view.
@@ -541,12 +589,21 @@
     } else {
       meta.textContent = actionMeta(a);
     }
-    const name = h("span", { class: "name", title: a.description || null },
-      a.label,
-      a.status === "pending" && (a.manual || a.forced_manual) ? h("span", { class: "badge manual", text: "by hand" }) : null,
-    );
-    return h("li", { class: "act", dataset: { status } },
-      h("span", { class: "glyph", "aria-hidden": "true" }),
+    const byHand = a.manual || a.forced_manual;
+    const name = h("span", { class: "name" }, a.label);
+    const open = () => openDrawer(a.key);
+    return h("li", {
+      class: byHand ? "act by-hand" : "act",
+      dataset: { status, key: a.key },
+      tabindex: "0",
+      role: "button",
+      title: a.description || null,
+      "aria-label": `${a.label}${byHand ? ", done by hand" : ""}: ${STATUS_WORDS[status] || status}. Show the details`,
+      "aria-current": S.drawer.key === a.key ? "true" : null,
+      onclick: open,
+      onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } },
+    },
+      byHand ? h("span", { class: "glyph hand", "aria-hidden": "true" }, icon("hand")) : h("span", { class: "glyph", "aria-hidden": "true" }),
       name,
       meta,
       a.progress && a.progress.length
@@ -555,6 +612,154 @@
       a.status === "failed" && a.error ? h("span", { class: "err", text: a.error }) : null,
     );
   }
+
+  // ------------------------------------------------------- detail panel --
+  // One action's timing, the commands it sent and what each returned. Opened by a
+  // click on an action; redrawn only when that action changes, so an output the
+  // operator opened stays open and the panel keeps its scroll position.
+
+  function openDrawer(key) {
+    S.drawer.key = key;
+    S.drawer.sig = "";
+    render();
+    const title = $("drawer-title");
+    if (title) title.focus();
+  }
+
+  function closeDrawer() {
+    const key = S.drawer.key;
+    S.drawer.key = null;
+    render();
+    const row = key && document.querySelector(`li.act[data-key="${CSS.escape(key)}"]`);
+    if (row) row.focus();
+  }
+
+  function renderDrawer(R) {
+    const drawer = $("drawer");
+    const a = S.drawer.key && S.tab === "run" && !S.setupVisible ? R.actions.get(S.drawer.key) : null;
+    drawer.hidden = !a;
+    document.body.classList.toggle("drawer-open", !!a);
+    if (!a) { S.drawer.sig = ""; return; }
+    const sig = `${a.key}|${a.rev}|${a.waiting ? 1 : 0}`;
+    if (sig === S.drawer.sig) return;
+    S.drawer.sig = sig;
+    const byHand = a.manual || a.forced_manual;
+    $("drawer-where").textContent = `Step ${a.step}, ${isGroup(a.scope) ? GROUP_SCOPES[a.scope].toLowerCase() : a.scope}`;
+    $("drawer-title").replaceChildren(byHand ? icon("hand") : "", a.label);
+    $("drawer-body").replaceChildren(...drawerBody(a));
+  }
+
+  function fmtClock(iso) {
+    const t = Date.parse(iso);
+    if (Number.isNaN(t)) return iso || "";
+    return new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function secondsBetween(from, to) {
+    const a = Date.parse(from), b = Date.parse(to);
+    return Number.isNaN(a) || Number.isNaN(b) ? null : Math.max(0, Math.round((b - a) / 1000));
+  }
+
+  const VIA_WORDS = {
+    manual: "confirmed by you", operator: "decided by you after a failure", declined: "not needed this run (KV store kept)",
+    earlier: "in an earlier run of this plan",
+  };
+
+  function drawerBody(a) {
+    const status = a.waiting ? "waiting" : a.status;
+    const byHand = a.manual || a.forced_manual;
+    const facts = [];
+    const fact = (term, ...value) => facts.push(h("dt", { text: term }), h("dd", null, ...value));
+
+    fact("Status", h("span", { class: "state-word", dataset: { status } }, STATUS_WORDS[status] || status),
+      a.via && VIA_WORDS[a.via] ? `, ${VIA_WORDS[a.via]}` : "",
+      a.dry && a.via === "executed" ? ", simulated (dry run)" : "");
+    if (a.status === "pending" && !a.waiting) fact("Started", "To be done");
+    else if (a.startedAt) fact("Started", fmtClock(a.startedAt));
+    else if (a.askedAt) fact("Asked", fmtClock(a.askedAt));
+    if (a.status === "running" && a.startedAt) fact("Running for", h("span", { class: "meta", dataset: { since: a.startedAt } }, fmtDuration(secondsSince(a.startedAt))));
+    if (a.finishedAt && a.status !== "running") {
+      const took = a.startedAt ? secondsBetween(a.startedAt, a.finishedAt) : null;
+      fact(a.via === "manual" ? "Confirmed" : "Finished", fmtClock(a.finishedAt), took != null ? ` (${fmtDuration(took)})` : "");
+    }
+    if (a.attempts > 1) fact("Attempts", String(a.attempts));
+    if (byHand) {
+      fact("How", h("span", { class: "by-hand-word" }, icon("hand"),
+        a.forced_manual ? "By hand on this host: no API login, or a CyberArk-only identity" : "By hand: you do it, then confirm"));
+    }
+
+    const body = [h("dl", { class: "facts" }, facts)];
+    if (a.description) body.push(h("p", { class: "why", text: a.description }));
+    if (a.status === "failed" && a.error) body.push(h("div", { class: "note error", text: a.error }));
+
+    body.push(h("h3", { text: "Commands" }));
+    const commands = [...a.commands.values()].sort((x, y) => x.seq - y.seq);
+    const q = a.question;
+    if (commands.length) {
+      const attempts = [...new Set(commands.map((c) => c.attempt))];
+      for (const n of attempts) {
+        if (attempts.length > 1) body.push(h("h4", { text: `Attempt ${n}` }));
+        body.push(h("ol", { class: "cmds" }, commands.filter((c) => c.attempt === n).map((c, i, list) => commandItem(a, c, i === list.length - 1))));
+      }
+    } else if (a.manual && !a.forced_manual) {
+      body.push(h("p", { class: "muted", text: "The tool sends nothing for this step: you do it, then confirm it" }));
+      if (q && q.note) body.push(h("pre", { class: "cmd-plan", text: q.note }));
+    } else if (a.forced_manual) {
+      if (q && q.command) body.push(h("p", { class: "muted", text: `To run by hand as ${q.identity || "-"}:` }), h("pre", { class: "cmd-plan", text: q.command }));
+      else body.push(h("p", { class: "muted", text: "Done by hand: the tool sends nothing for it here" }));
+    } else if (a.via === "earlier") {
+      body.push(h("p", { class: "muted", text: "Done in an earlier run of this plan: its commands are in that run's log, under logs/" }));
+    } else if (a.kind === "wait") {
+      body.push(h("p", { class: "muted", text: "A pause: nothing is sent" }));
+    } else if (a.status === "pending") {
+      if (a.planned_commands && a.planned_commands.length) {
+        body.push(h("p", { class: "muted", text: "To be done. It will run:" }), a.planned_commands.map((c) => h("pre", { class: "cmd-plan", text: `$ ${c}` })));
+      } else {
+        body.push(h("p", { class: "muted", text: "To be done. Its commands are worked out when it runs" }));
+      }
+    } else if (a.dry && a.status !== "running") {
+      body.push(h("p", { class: "muted", text: "Simulated in the dry run: no command was sent" }));
+    } else {
+      body.push(h("p", { class: "muted", text: a.status === "running" ? "Waiting for the first command" : "No command was sent" }));
+    }
+
+    if (a.progress && a.progress.length) {
+      body.push(h("h3", { text: "Progress" }), h("ul", { class: "progress-lines" }, a.progress.map((p) => h("li", { class: p.ok ? null : "bad", text: p.text.trim() }))));
+    }
+    return body;
+  }
+
+  function commandItem(a, c, last) {
+    const state = c.state === "running" ? "running" : c.state === "error" ? "error" : c.exit_code === 0 ? "ok" : "failed";
+    const result = state === "running" ? "running"
+      : state === "error" ? "did not finish"
+        : c.exit_code == null ? "no exit code" : `exit ${c.exit_code}`;
+    const took = c.finished_at ? secondsBetween(c.started_at, c.finished_at) : null;
+    const where = c.host === a.scope ? c.identity : `${c.host} as ${c.identity}`;
+    const lines = c.output ? c.output.split("\n").length : 0;
+    const openKey = `${a.key}#${c.seq}`;
+    const isOpen = S.drawer.open.has(openKey) ? S.drawer.open.get(openKey) : (state === "failed" || state === "error" || last);
+    const out = lines
+      ? h("details", { class: "cmd-out", open: isOpen, ontoggle: (ev) => S.drawer.open.set(openKey, ev.currentTarget.open) },
+        h("summary", { text: lines === 1 ? "Output, 1 line" : `Output, ${lines} lines` }),
+        h("pre", { text: c.output }))
+      : (state === "running" ? null : h("p", { class: "cmd-none", text: "No output" }));
+    return h("li", { class: "cmd", dataset: { state } },
+      h("div", { class: "cmd-head" },
+        h("span", { class: "dot", "aria-hidden": "true" }),
+        h("span", { text: `${fmtClock(c.started_at)}${took != null ? `, ${fmtDuration(took)}` : ""}` }),
+        h("span", { class: "cmd-where", text: where }),
+        h("span", { class: "result", text: result })),
+      h("pre", { class: "cmd-line", text: `$ ${c.command}` }),
+      c.error ? h("p", { class: "cmd-error", text: c.error }) : null,
+      out,
+    );
+  }
+
+  const STATUS_WORDS = {
+    pending: "To be done", running: "Running", waiting: "Waiting for you", success: "Done",
+    failed: "Failed", skipped: "Skipped",
+  };
 
   function actionMeta(a) {
     if (a.waiting) return "waiting for you";
@@ -760,8 +965,8 @@
       h("h4", { text: isGroup(scope) ? GROUP_SCOPES[scope] : scope }),
       h("ol", null, lanes.get(scope).map((a) => h("li", { title: a.description || null },
         a.label,
-        a.manual ? h("span", { class: "badge manual", text: "by hand" }) : null,
-        a.forced_manual ? h("span", { class: "badge manual", text: "by hand on this host" }) : null,
+        a.manual ? h("span", { class: "badge manual" }, icon("hand"), "by hand") : null,
+        a.forced_manual ? h("span", { class: "badge manual" }, icon("hand"), "by hand on this host") : null,
       ))),
     ));
   }
@@ -1108,6 +1313,11 @@
         if (!S.setupVisible && !busy()) { S.setupVisible = true; render(); }
         uploadPlan(file);
       }
+    });
+
+    $("drawer-close").addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && S.drawer.key) { ev.preventDefault(); closeDrawer(); }
     });
 
     // Elapsed time of the running actions, between server heartbeats.

@@ -137,6 +137,34 @@ class ActionFinished(Event):
 
 
 @dataclass(frozen=True)
+class CommandRun(Event):
+    """One command an action sent to a host, for the GUI's action detail panel (the
+    terminal ignores it; the run log has every command anyway). Emitted twice per
+    command, with the same seq: when it starts (state "running") and when it ends
+    ("done", with the exit code and the output's last lines, or "error" when it raised:
+    a timeout, a dropped session, a failed connect). `host` is where it ran, which for
+    a captain transfer/revert is not the action's scope. `command` never holds a
+    secret: secrets reach the host as $AP_SECRET (run_plain_with_secret), and any
+    occurrence in the output is masked."""
+    type: ClassVar[str] = "command"
+    step: int | None
+    scope: str
+    index: int | None
+    action: str
+    attempt: int
+    seq: int
+    host: str
+    identity: str
+    command: str
+    state: str
+    started_at: str
+    finished_at: str | None = None
+    exit_code: int | None = None
+    output: str = ""
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class CheckSection(Event):
     """Header of a block of check results (pretest, connectivity, health check).
     sub: a sub-heading inside the current block. The widths help a terminal line

@@ -231,6 +231,12 @@ def test_a_dry_run_runs_to_the_end_answering_its_questions_through_the_api(clien
     types = [e["type"] for e in events]
     assert types[0] == "activity" and types[1] == "run_plan"
     assert "run_started" in types and types[-2:] == ["run_finished", "activity"]
+    # every command a dry run "sends" reaches the page: started, then done with its output
+    commands = [e for e in events if e["type"] == "command"]
+    done = [c for c in commands if c["state"] == "done"]
+    assert done and len(commands) == 2 * len(done)
+    assert all(c["exit_code"] == 0 and c["output"].startswith("[dry-run]") and c["attempt"] == 1 for c in done)
+    assert all(c["started_at"] and c["finished_at"] for c in done)
     finished = [e for e in events if e["type"] == "action_finished"]
     assert finished and all(e["status"] == "success" for e in finished)
     assert all(e["dry_run"] for e in finished if e["via"] == "executed")
