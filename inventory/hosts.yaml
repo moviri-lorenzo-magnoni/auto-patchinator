@@ -1,12 +1,11 @@
-# Team-maintained node inventory.  All environments live here; use --environment
-# prod (default) or --environment test at the CLI to select which nodes are active.
+# Team-maintained node inventory (production only since 0.2).
 #
 # role: deployer | indexer | forwarder | search_head_simple | search_head_stretched
-# environment: prod (default) | test
-# pas_gateway (global or per environment): the PAS/CyberArk SSH gateway to connect
-#   through, as "host" or "host:port" (default port 22).  Without it the tool SSHes
-#   directly to each node, which PAS-fronted nodes refuse.  --pas-gateway overrides.
+# pas_gateway: the PAS/CyberArk SSH gateway to connect through, as "host" or
+#   "host:port" (default port 22).  Without it the tool SSHes directly to each node,
+#   which PAS-fronted nodes refuse.  This is the only source, there is no CLI override.
 # pas_port (global): port encoded in PAS login username as #PORT for all hosts.
+# pas_splunk_suffix / pas_root_suffix: the PAS account suffix per identity.
 # pas_domain_suffix (global or per host): FQDN suffix appended to hostname in the
 #   PAS login username.  Set per host to "" to suppress the global suffix.
 # manual_identities: identities that cannot be used over SSH (CyberArk GUI only).
@@ -15,20 +14,10 @@
 stretched_sh_sites: [milano, roma]
 pas_port: 10100
 pas_gateway: pas.sky.local          # or <gateway-host>:10100 if it listens there
-
-environments:
-  prod:
-    pas_splunk_suffix: pas.prd.spk
-    pas_root_suffix: pas.prd.spk.root
-  test:
-    pas_splunk_suffix: pas.tst.spk
-    pas_root_suffix: pas.tst.spk.root
+pas_splunk_suffix: pas.prd.spk
+pas_root_suffix: pas.prd.spk.root
 
 hosts:
-
-  # ---------------------------------------------------------------------------
-  # PROD
-  # ---------------------------------------------------------------------------
 
   prdmilbbspkfw01:
     role: forwarder
@@ -126,41 +115,3 @@ hosts:
     role: indexer
     site: roma
     pas_domain_suffix: .sky.local
-
-  # ---------------------------------------------------------------------------
-  # TEST
-  # ---------------------------------------------------------------------------
-
-  tstmilbbspkdp01:
-    role: deployer
-    site: milano
-    environment: test
-
-  tstmilbbspkfw01:
-    role: forwarder
-    site: milano
-    environment: test
-
-  tstmilbbspkix01:
-    role: indexer
-    site: milano
-    environment: test
-    splunk_su_command: "sudo su - splunk"
-  tstmilbbspkix02:
-    role: indexer
-    site: milano
-    environment: test
-    splunk_su_command: "sudo su - splunk"
-
-  tstmilbbspksh01:
-    role: search_head_simple
-    site: milano
-    environment: test
-  tstmilbbspksh02:
-    role: search_head_simple
-    site: milano
-    environment: test
-  tstmilbbspksh03:
-    role: search_head_simple
-    site: milano
-    environment: test

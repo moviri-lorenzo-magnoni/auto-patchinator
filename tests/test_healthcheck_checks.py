@@ -97,7 +97,7 @@ def _ctx(inventory, configured=True, max_parallel_hosts=3):
 def _without_role(inventory, role):
     from auto_patchinator.config.inventory import Inventory
     hosts = {h: host for h, host in inventory.hosts.items() if host.role != role}
-    return Inventory(hosts=hosts, environment="test", stretched_sh_sites=inventory.stretched_sh_sites)
+    return Inventory(hosts=hosts, stretched_sh_sites=inventory.stretched_sh_sites)
 
 
 def _fake_run_splunk_command(responses, calls=None):

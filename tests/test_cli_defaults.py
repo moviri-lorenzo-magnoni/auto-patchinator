@@ -3,39 +3,40 @@ from pathlib import Path
 
 import pytest
 
-from auto_patchinator.cli import (
+from auto_patchinator.cli import _prompt_for_excel_path
+from auto_patchinator.config.paths import (
     DEFAULT_INVENTORY_PATH,
     PLANS_DIR,
-    _discover_excel_candidates,
-    _prompt_for_excel_path,
-    _resolve_inventory_path,
+    discover_plans,
+    resolve_inventory_path,
 )
+from auto_patchinator.errors import UserFacingError
 
 
 def test_resolve_inventory_uses_explicit_path_when_given(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     explicit = tmp_path / "custom.yaml"
     explicit.write_text("hosts: {}")
-    assert _resolve_inventory_path(str(explicit)) == str(explicit)
+    assert resolve_inventory_path(str(explicit)) == str(explicit)
 
 
 def test_resolve_inventory_explicit_missing_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="Inventory file not found"):
-        _resolve_inventory_path(str(tmp_path / "nope.yaml"))
+    with pytest.raises(UserFacingError, match="Inventory file not found"):
+        resolve_inventory_path(str(tmp_path / "nope.yaml"))
 
 
 def test_resolve_inventory_falls_back_to_default(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "inventory").mkdir()
     (tmp_path / DEFAULT_INVENTORY_PATH).write_text("hosts: {}")
-    assert _resolve_inventory_path(None) == DEFAULT_INVENTORY_PATH
+    assert resolve_inventory_path(None) == DEFAULT_INVENTORY_PATH
 
 
 def test_resolve_inventory_missing_default_raises_actionable_error(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(SystemExit, match="repository root"):
-        _resolve_inventory_path(None)
+    with pytest.raises(UserFacingError, match="repository root"):
+        resolve_inventory_path(None)
 
 
 def test_discover_excel_prefers_plans_dir_over_cwd(tmp_path, monkeypatch):
@@ -45,7 +46,7 @@ def test_discover_excel_prefers_plans_dir_over_cwd(tmp_path, monkeypatch):
     plans.mkdir()
     (plans / "wave.xlsx").write_text("x")
 
-    candidates = _discover_excel_candidates()
+    candidates = discover_plans()
     assert candidates == [Path(PLANS_DIR) / "wave.xlsx"]
 
 
@@ -54,7 +55,7 @@ def test_discover_excel_falls_back_to_cwd_when_plans_dir_empty(tmp_path, monkeyp
     (tmp_path / PLANS_DIR).mkdir()  # exists but empty
     (tmp_path / "wave.xlsx").write_text("x")
 
-    assert _discover_excel_candidates() == [Path("wave.xlsx")]
+    assert discover_plans() == [Path("wave.xlsx")]
 
 
 def test_discover_excel_most_recent_first(tmp_path, monkeypatch):
@@ -71,12 +72,12 @@ def test_discover_excel_most_recent_first(tmp_path, monkeypatch):
     os.utime(older, (now - 100, now - 100))
     os.utime(newer, (now, now))
 
-    assert _discover_excel_candidates() == [Path(PLANS_DIR) / "newer.xlsx", Path(PLANS_DIR) / "older.xlsx"]
+    assert discover_plans() == [Path(PLANS_DIR) / "newer.xlsx", Path(PLANS_DIR) / "older.xlsx"]
 
 
 def test_discover_excel_empty_when_nothing_found(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert _discover_excel_candidates() == []
+    assert discover_plans() == []
 
 
 def test_prompt_for_excel_picks_by_number(tmp_path, monkeypatch):

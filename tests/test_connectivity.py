@@ -46,7 +46,7 @@ def _factory(outcomes):
 def _inventory(hosts_and_outcomes):
     from auto_patchinator.actions.sequences import NodeRole
     hosts = {h: Host(hostname=h, role=NodeRole.DEPLOYER, site="milano") for h in hosts_and_outcomes}
-    return Inventory(hosts=hosts, environment="prod")
+    return Inventory(hosts=hosts)
 
 
 def test_extract_whoami_pulls_the_username_line():
@@ -76,7 +76,7 @@ def test_ok_fail_and_exception_are_reported_distinctly(monkeypatch):
 def test_manual_only_identity_is_skipped_without_connecting(monkeypatch):
     from auto_patchinator.actions.sequences import NodeRole
     host = Host(hostname="h1", role=NodeRole.DEPLOYER, site="milano", manual_identities=(Identity.ROOT,))
-    inventory = Inventory(hosts={"h1": host}, environment="prod")
+    inventory = Inventory(hosts={"h1": host})
 
     def exploding_factory(*a, **kw):
         raise AssertionError("should never attempt to connect for a manual-only identity")

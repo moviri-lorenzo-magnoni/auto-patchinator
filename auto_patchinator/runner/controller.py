@@ -263,11 +263,7 @@ def print_plan_summary(
     run_plan: list[RunStepPlan], inventory: Inventory, splunk_api_credentials=None,
     streamsets_api_credentials=None,
 ) -> None:
-    env = inventory.environment.upper()
-    if env == "PROD":
-        print(red("\n*** PRODUCTION ENVIRONMENT ***"))
-    else:
-        print(f"\n--- {env} environment ---")
+    print(red("\n*** PRODUCTION ENVIRONMENT ***"))
     print("\nResolved plan (in execution order):\n")
     for step_plan in run_plan:
         deps_note = ""

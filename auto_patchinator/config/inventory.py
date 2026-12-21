@@ -4,9 +4,10 @@ This is intentionally separate from the wave Excel file: role and connection det
 don't change month to month, while the Excel only tells us which hosts are in scope
 for a given wave.
 
-A single hosts.yaml contains both prod and test nodes, each tagged with
-`environment: prod` (default) or `environment: test`.  Pass --environment test
-at the CLI to filter to test nodes only.
+Production only since 0.2: the test environment (tst* hosts, --environment test) was
+dropped. An inventory that still carries an `environments:` block or a per-host
+`environment:` key is refused (InventoryError) rather than silently loaded, so old test
+hosts can never end up in a production host list.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import yaml
 
 from auto_patchinator.actions.sequences import MANUAL_ONLY_IDENTITIES, NodeRole
 from auto_patchinator.actions.types import Identity
+from auto_patchinator.errors import UserFacingError
 
 _DEFAULT_PAS_SPLUNK_SUFFIX = "pas.prd.spk"
 _DEFAULT_PAS_ROOT_SUFFIX   = "pas.prd.spk.root"
@@ -29,7 +31,6 @@ class Host:
     hostname: str
     role: NodeRole
     site: str
-    environment: str = "prod"            # "prod" or "test"
     manual_identities: tuple[Identity, ...] = ()
     pas_port: int | None = None          # encoded as #PORT in PAS login username; overrides global
     pas_domain_suffix: str | None = None # overrides global when set (even "" to force no suffix)
@@ -48,14 +49,22 @@ class Host:
 
 @dataclass(frozen=True)
 class Inventory:
-    hosts: dict[str, Host]           # already filtered to the active environment
-    environment: str = "prod"        # the active environment ("prod" or "test")
+    hosts: dict[str, Host]
     stretched_sh_sites: tuple[str, str] | None = None
     pas_domain_suffix: str | None = None
     pas_port: int | None = None
     pas_splunk_suffix: str = _DEFAULT_PAS_SPLUNK_SUFFIX
     pas_root_suffix: str = _DEFAULT_PAS_ROOT_SUFFIX
     pas_gateway: str | None = None   # "host" or "host:port"; only source, no CLI override
+
+    def pas_gateway_address(self) -> tuple[str | None, int]:
+        """`pas_gateway` split into (host, port); port 22 when none is given, (None, 22)
+        when no gateway is configured at all (the tool then SSHes straight to each node,
+        which PAS-fronted nodes refuse)."""
+        if not self.pas_gateway:
+            return None, 22
+        host, sep, port = str(self.pas_gateway).partition(":")
+        return host, int(port) if sep else 22
 
     @property
     def pas_suffixes(self) -> dict[Identity, str]:
@@ -94,16 +103,29 @@ class Inventory:
         return hosts[0] if hosts else None
 
 
-def load_inventory(path: str | Path, environment: str = "prod") -> Inventory:
+class InventoryError(UserFacingError, ValueError):
+    """The inventory file is malformed or uses a layout this version no longer reads."""
+
+
+def load_inventory(path: str | Path) -> Inventory:
     raw = yaml.safe_load(Path(path).read_text())
     if not raw or "hosts" not in raw:
-        raise ValueError(f"{path}: inventory file must define a top-level 'hosts' mapping")
+        raise InventoryError(f"{path}: inventory file must define a top-level 'hosts' mapping")
+    if "environments" in raw:
+        raise InventoryError(
+            f"{path}: has an 'environments:' block. Since 0.2 the inventory is production only: "
+            "move pas_splunk_suffix / pas_root_suffix to the top level and delete the block "
+            "(and every test host)."
+        )
+    with_env = sorted(h for h, fields in raw["hosts"].items() if "environment" in (fields or {}))
+    if with_env:
+        raise InventoryError(
+            f"{path}: host(s) {', '.join(with_env)} carry an 'environment:' key. Since 0.2 the "
+            "inventory is production only: delete test hosts and the key from the others."
+        )
 
     hosts: dict[str, Host] = {}
     for hostname, fields in raw["hosts"].items():
-        host_env = fields.get("environment", "prod")
-        if host_env != environment:
-            continue
         role = NodeRole(fields["role"])
         site = fields["site"]
         manual = set(Identity(i) for i in fields.get("manual_identities", []))
@@ -115,7 +137,6 @@ def load_inventory(path: str | Path, environment: str = "prod") -> Inventory:
             hostname=hostname,
             role=role,
             site=site,
-            environment=host_env,
             manual_identities=tuple(sorted(manual, key=lambda i: i.value)),
             pas_port=int(pas_port) if pas_port is not None else None,
             pas_domain_suffix=per_host_suffix if suffix_set else None,
@@ -123,18 +144,14 @@ def load_inventory(path: str | Path, environment: str = "prod") -> Inventory:
             splunk_su_command=fields.get("splunk_su_command"),
         )
 
-    # Per-environment settings override top-level global ones.
-    env_cfg: dict = raw.get("environments", {}).get(environment, {})
-
-    stretched_sites = env_cfg.get("stretched_sh_sites") or raw.get("stretched_sh_sites")
-    raw_pas_port = env_cfg.get("pas_port") if "pas_port" in env_cfg else raw.get("pas_port")
+    stretched_sites = raw.get("stretched_sh_sites")
+    raw_pas_port = raw.get("pas_port")
     return Inventory(
         hosts=hosts,
-        environment=environment,
         stretched_sh_sites=tuple(stretched_sites) if stretched_sites else None,
-        pas_domain_suffix=env_cfg.get("pas_domain_suffix", raw.get("pas_domain_suffix")),
+        pas_domain_suffix=raw.get("pas_domain_suffix"),
         pas_port=int(raw_pas_port) if raw_pas_port is not None else None,
-        pas_splunk_suffix=env_cfg.get("pas_splunk_suffix", _DEFAULT_PAS_SPLUNK_SUFFIX),
-        pas_root_suffix=env_cfg.get("pas_root_suffix", _DEFAULT_PAS_ROOT_SUFFIX),
-        pas_gateway=env_cfg.get("pas_gateway", raw.get("pas_gateway")),
+        pas_splunk_suffix=raw.get("pas_splunk_suffix", _DEFAULT_PAS_SPLUNK_SUFFIX),
+        pas_root_suffix=raw.get("pas_root_suffix", _DEFAULT_PAS_ROOT_SUFFIX),
+        pas_gateway=raw.get("pas_gateway"),
     )

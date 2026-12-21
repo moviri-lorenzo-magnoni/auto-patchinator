@@ -1,29 +1,29 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from auto_patchinator.actions.sequences import manual_todo
 from auto_patchinator.actions.types import Identity
-from auto_patchinator.cli import _load_team_steps, _resolve_pas_gateway
+from auto_patchinator.cli import _load_team_steps
+from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.runner.controller import is_forced_manual
 from tests.conftest import PLAN_HEADER, write_workbook
 
 
 def _inv(gateway):
-    return SimpleNamespace(pas_gateway=gateway)
+    return Inventory(hosts={}, pas_gateway=gateway)
 
 
 def test_gateway_from_inventory_default_port_22():
-    assert _resolve_pas_gateway(_inv("invgw")) == ("invgw", 22)
+    assert _inv("invgw").pas_gateway_address() == ("invgw", 22)
 
 
 def test_gateway_from_inventory_explicit_port():
-    assert _resolve_pas_gateway(_inv("invgw:10100")) == ("invgw", 10100)
+    assert _inv("invgw:10100").pas_gateway_address() == ("invgw", 10100)
 
 
 def test_gateway_none_when_unset():
-    assert _resolve_pas_gateway(_inv(None)) == (None, 22)
+    assert _inv(None).pas_gateway_address() == (None, 22)
 
 
 def test_manual_action_is_always_forced_manual(inventory):

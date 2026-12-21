@@ -8,6 +8,8 @@ from pathlib import Path
 
 from auto_patchinator.actions.types import Identity
 from auto_patchinator.config.inventory import load_inventory
+from auto_patchinator.config.paths import DEFAULT_INVENTORY_PATH, PLANS_DIR, discover_plans, resolve_inventory_path
+from auto_patchinator.errors import UserFacingError
 from auto_patchinator.config.streamsets_pipelines import load_streamsets_pipelines
 from auto_patchinator.executor.connectivity import STATUS_FAIL, STATUS_OK, STATUS_SKIP, ConnectivityResult, check_connectivity
 from auto_patchinator.executor.credentials import (
@@ -32,8 +34,6 @@ from auto_patchinator.runner.controller import RunController, print_plan_summary
 from auto_patchinator.state import store
 
 DEFAULT_TEAM_FILTERS = ["AOM Sky CSO", "AOM Splunk Broadband", "Splunk Broadband"]
-DEFAULT_INVENTORY_PATH = "inventory/hosts.yaml"
-PLANS_DIR = "plans"
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -66,8 +66,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"Path to hosts.yaml (default: '{DEFAULT_INVENTORY_PATH}')",
     )
-    run_parser.add_argument("--environment", default="prod", choices=["prod", "test"],
-                            help="Which environment to target (default: prod)")
     run_parser.add_argument("--state-dir", default="state")
     run_parser.add_argument("--reports-dir", default="reports")
     run_parser.add_argument("--logs-dir", default="logs")
@@ -111,8 +109,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"Path to hosts.yaml (default: '{DEFAULT_INVENTORY_PATH}')",
     )
-    conn_parser.add_argument("--environment", default="prod", choices=["prod", "test"],
-                             help="Which environment to target (default: prod)")
     conn_parser.add_argument("--logs-dir", default="logs")
     conn_parser.add_argument(
         "--identity",
@@ -145,8 +141,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=f"Path to hosts.yaml (default: '{DEFAULT_INVENTORY_PATH}')",
     )
-    hc_parser.add_argument("--environment", default="prod", choices=["prod", "test"],
-                           help="Which environment to target (default: prod)")
     hc_parser.add_argument("--logs-dir", default="logs")
     hc_parser.add_argument("--reports-dir", default="reports")
     hc_parser.add_argument(
@@ -160,35 +154,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_inventory_path(explicit: str | None) -> str:
-    """Fall back to DEFAULT_INVENTORY_PATH when --inventory is omitted."""
-    path = explicit or DEFAULT_INVENTORY_PATH
-    if not Path(path).exists():
-        if explicit:
-            raise SystemExit(f"Inventory file not found: {path}")
-        raise SystemExit(
-            f"No --inventory given and the default '{DEFAULT_INVENTORY_PATH}' does not "
-            f"exist. It's tracked in git and should already be there - make sure you're "
-            f"running this from the repository root, or pass --inventory explicitly."
-        )
-    return path
-
-
-def _discover_excel_candidates() -> list[Path]:
-    """Look for .xlsx files, preferring the dedicated PLANS_DIR over the current directory."""
-    for directory in (Path(PLANS_DIR), Path(".")):
-        if directory.is_dir():
-            candidates = sorted(
-                directory.glob("*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True
-            )
-            if candidates:
-                return candidates
-    return []
-
-
 def _prompt_for_excel_path() -> str:
     """Interactively resolve --excel when it wasn't given on the command line."""
-    candidates = _discover_excel_candidates()
+    candidates = discover_plans()
     if not candidates:
         raw = input(
             f"No --excel given and no .xlsx files found in '{PLANS_DIR}/' or the current "
@@ -207,15 +175,6 @@ def _prompt_for_excel_path() -> str:
     if raw.isdigit() and 1 <= int(raw) <= len(candidates):
         return str(candidates[int(raw) - 1])
     return raw
-
-
-def _resolve_pas_gateway(inventory) -> tuple[str | None, int]:
-    """Parse 'pas_gateway' from the inventory YAML (optional ':port')."""
-    value = inventory.pas_gateway
-    if not value:
-        return None, 22
-    host, sep, port = str(value).partition(":")
-    return host, int(port) if sep else 22
 
 
 def _excel_format_error(exc: ValueError) -> None:
@@ -270,11 +229,11 @@ def cmd_run(args: argparse.Namespace) -> None:
         ensure_env_credentials_complete()
 
     args.excel = args.excel or _prompt_for_excel_path()
-    args.inventory = _resolve_inventory_path(args.inventory)
+    args.inventory = resolve_inventory_path(args.inventory)
 
     mapped = _load_team_steps(args.excel, args.team_filter)
     ordered_steps = resolve_order(mapped)
-    inventory = load_inventory(args.inventory, args.environment)
+    inventory = load_inventory(args.inventory)
     try:
         wave_mapping = load_wave_mapping_from_excel(args.excel, inventory)
     except ValueError as exc:
@@ -287,7 +246,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     streamsets_pipelines = load_streamsets_pipelines()
     run_plan = build_run_plan(ordered_steps, wave_mapping, inventory, streamsets_pipelines)
 
-    gateway_host, gateway_port = _resolve_pas_gateway(inventory)
+    gateway_host, gateway_port = inventory.pas_gateway_address()
     # Just an env/`.env` read, never prompts - safe to resolve once, early, and reuse
     # for the plan summary, the pretest, and the controller (SCHEDULER_WAIT and
     # CAPTAIN_TRANSFER/CAPTAIN_REVERT actions).
@@ -350,10 +309,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     print(f"Logging to {log_path}")
     log = logging.getLogger(__name__)
     log.info(
-        "run %s | mode=%s | full_auto=%s | verbose=%s | max_parallel_hosts=%s | environment=%s | "
+        "run %s | mode=%s | full_auto=%s | verbose=%s | max_parallel_hosts=%s | "
         "excel=%s | host_sheet=%s | team_filter=%s | pas_gateway=%s:%s",
         state.run_id, "dry-run" if args.dry_run else "LIVE", args.full_auto_mode, args.verbose,
-        args.max_parallel_hosts, args.environment, args.excel, HOST_SHEET_NAME, args.team_filter,
+        args.max_parallel_hosts, args.excel, HOST_SHEET_NAME, args.team_filter,
         gateway_host, gateway_port,
     )
     for p in run_plan:
@@ -386,11 +345,11 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def cmd_check_connectivity(args: argparse.Namespace) -> None:
-    args.inventory = _resolve_inventory_path(args.inventory)
+    args.inventory = resolve_inventory_path(args.inventory)
     log_path = setup_run_logging(args.logs_dir, f"check-connectivity-{datetime.now():%Y%m%dT%H%M%S}")
     print(f"Logging to {log_path}")
-    inventory = load_inventory(args.inventory, args.environment)
-    gateway_host, gateway_port = _resolve_pas_gateway(inventory)
+    inventory = load_inventory(args.inventory)
+    gateway_host, gateway_port = inventory.pas_gateway_address()
     if gateway_host:
         print(f"PAS gateway: {gateway_host}:{gateway_port}")
     else:
@@ -455,11 +414,11 @@ def _ask_healthcheck_group() -> str:
 
 
 def cmd_health_check(args: argparse.Namespace) -> None:
-    args.inventory = _resolve_inventory_path(args.inventory)
+    args.inventory = resolve_inventory_path(args.inventory)
     log_path = setup_run_logging(args.logs_dir, f"health-check-{datetime.now():%Y%m%dT%H%M%S}")
     print(f"Logging to {log_path}")
-    inventory = load_inventory(args.inventory, args.environment)
-    gateway_host, gateway_port = _resolve_pas_gateway(inventory)
+    inventory = load_inventory(args.inventory)
+    gateway_host, gateway_port = inventory.pas_gateway_address()
     if gateway_host:
         print(f"PAS gateway: {gateway_host}:{gateway_port}")
     else:
@@ -517,12 +476,15 @@ def _new_run_state(args: argparse.Namespace, run_plan):
 def main() -> None:
     parser = _build_arg_parser()
     args = parser.parse_args()
-    if args.command == "run":
-        cmd_run(args)
-    elif args.command == "check-connectivity":
-        cmd_check_connectivity(args)
-    elif args.command == "health-check":
-        cmd_health_check(args)
+    try:
+        if args.command == "run":
+            cmd_run(args)
+        elif args.command == "check-connectivity":
+            cmd_check_connectivity(args)
+        elif args.command == "health-check":
+            cmd_health_check(args)
+    except UserFacingError as exc:
+        raise SystemExit(str(exc)) from None
 
 
 if __name__ == "__main__":

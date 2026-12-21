@@ -38,7 +38,7 @@ def inventory() -> Inventory:
         "shx02": Host(hostname="shx02", role=NodeRole.SEARCH_HEAD_STRETCHED, site="roma",
                       manual_identities=(Identity.SPLUNK,)),
     }
-    return Inventory(hosts=hosts, environment="test", stretched_sh_sites=("milano", "roma"))
+    return Inventory(hosts=hosts, stretched_sh_sites=("milano", "roma"))
 
 
 def write_workbook(path: Path, sheets: dict[str, list[list]]) -> Path:
