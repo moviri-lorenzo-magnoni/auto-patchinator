@@ -31,6 +31,12 @@
     return el;
   }
 
+  // el.replaceChildren(), but skipping null/false like h(): the DOM method itself would
+  // turn a null into the text "null".
+  function fill(el, ...kids) {
+    el.replaceChildren(...kids.flat(Infinity).filter((kid) => kid != null && kid !== false));
+  }
+
   // Line icons drawn like lucide's (ISC licence): 24-unit box, round strokes in currentColor.
   // Built through the DOM like everything else (no innerHTML).
   const ICONS = {
@@ -341,7 +347,7 @@
       const showButton = busy() && KIND_TABS[S.activity.kind] !== S.tab
         ? h("button", { class: "link", onclick: () => selectTab(KIND_TABS[S.activity.kind]) }, "Show it")
         : null;
-      strip.replaceChildren(parts.join(" "), showButton);
+      fill(strip, parts.join(" "), showButton);
     }
   }
 
@@ -550,7 +556,7 @@
         h("ol", { class: "acts" }, keys.map((k) => actionRow(R.actions.get(k)))),
       ));
     }
-    view.replaceChildren(
+    fill(view,
       h("h2", { text: `Step ${st.step}: ${st.verb === "stop" ? "Stop" : "Start"} ${shortLabel(st).toLowerCase()}` }),
       st.hosts.length ? h("p", { class: "next", text: hostSummary(st), title: st.hosts.join("\n") }) : null,
       h("p", { class: "next", text: st.label }),
@@ -646,7 +652,7 @@
     const byHand = a.manual || a.forced_manual;
     $("drawer-where").textContent = `Step ${a.step}, ${isGroup(a.scope) ? GROUP_SCOPES[a.scope].toLowerCase() : a.scope}`;
     $("drawer-title").replaceChildren(byHand ? icon("hand") : "", a.label);
-    $("drawer-body").replaceChildren(...drawerBody(a));
+    fill($("drawer-body"), drawerBody(a)); // drawerBody nests arrays (planned commands): fill flattens
   }
 
   function fmtClock(iso) {
