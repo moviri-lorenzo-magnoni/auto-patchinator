@@ -503,6 +503,8 @@
   function renderRail(R) {
     const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("#rail li");
     const focusedStep = focused ? focused.dataset.step : null;
+    const flat = S.layout === "branches"; // the steps run across the top: the graph gets the width
+    $("rail").closest(".run-body").classList.toggle("flat", flat);
     const done = R.steps.filter((st) => stepState(R, st) === "done").length;
     $("rail-count").textContent = `${done} of ${R.steps.length} steps done`;
     $("follow").hidden = R.follow;
@@ -526,6 +528,14 @@
     if (focusedStep) {
       const again = $("rail").querySelector(`li[data-step="${focusedStep}"]`);
       if (again) again.focus();
+    }
+    // Lying flat, the track scrolls sideways: bring the step on view into sight once,
+    // when it changes (scrolling only the track, never the page).
+    if (flat && S.railShown !== R.view) {
+      S.railShown = R.view;
+      const nav = $("rail").closest(".rail");
+      const cur = $("rail").querySelector('li[aria-current="step"]');
+      if (cur) nav.scrollLeft = Math.max(0, cur.offsetLeft - (nav.clientWidth - cur.offsetWidth) / 2);
     }
   }
 
@@ -1459,6 +1469,7 @@
       radio.addEventListener("change", () => {
         if (!radio.checked) return;
         S.layout = radio.value;
+        S.railShown = null;
         try { localStorage.setItem("ap-run-view", S.layout); } catch { /* kept for this page only */ }
         render();
       });

@@ -1182,7 +1182,8 @@ pushing `N` higher than 3 on a live wave.
    host's name on it) and fans back in for the actions after the hosts and *End* (green
    when the step is done). A branch's line takes its host's state (grey not started,
    blue running, green done, red failed, violet waiting for you); a long step scrolls
-   sideways. Progress lines and errors are in the detail panel there. Colours: green done, blue running, violet
+   sideways. Progress lines and errors are in the detail panel there, and the step track
+   lies flat across the top so the graph gets the full width. Colours: green done, blue running, violet
    waiting for you (a question, or an action done by hand), red failed, amber only for
    warnings. The log underneath has every message.
    **Click an action** (or Enter on it) for its detail panel on the right: its status,

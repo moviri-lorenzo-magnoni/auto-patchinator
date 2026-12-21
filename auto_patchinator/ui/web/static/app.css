@@ -313,6 +313,18 @@ input:focus, select:focus { border-color: var(--ink); }
 .station-label { color: var(--ink); }
 .station-hosts { display: block; color: var(--ink-2); font-size: 13px; padding-left: 56px; }
 
+/* Branches view: the track lies flat across the top (lamps on a horizontal line, the
+   step's words below), so the graph below it gets the full width. */
+.run-body.flat { grid-template-columns: 1fr; gap: var(--s4); }
+.run-body.flat .rail { position: static; max-height: none; overflow-x: auto; overflow-y: hidden; padding: 0 0 var(--s2); }
+.run-body.flat .track { display: flex; width: max-content; }
+.run-body.flat .track::before { top: 17px; bottom: auto; left: 18px; right: 158px; width: auto; height: 2px; }  /* first lamp to last */
+.run-body.flat .station { flex: none; width: 176px; padding: 36px var(--s2) var(--s2); }
+.run-body.flat .station .lamp { left: 10px; top: 10px; }
+.run-body.flat .station-head { flex-wrap: wrap; gap: 0 var(--s2); }
+.run-body.flat .station-num { min-width: 0; }
+.run-body.flat .station-hosts { padding-left: 0; }
+
 /* preview: each station opens into its actions */
 .track.preview .station { padding-bottom: var(--s3); }
 .track.preview summary { cursor: pointer; list-style: none; }
@@ -442,7 +454,7 @@ input:focus, select:focus { border-color: var(--ink); }
 .graph .acts { display: flex; align-items: flex-start; }
 .graph .links { display: block; flex: none; overflow: visible; }
 .graph .curve { fill: none; stroke: var(--rule); stroke-width: 2; }
-.graph .branches { display: flex; flex-direction: column; gap: var(--s4); flex: none; }
+.graph .branches { display: grid; grid-auto-rows: 1fr; row-gap: var(--s4); flex: none; }  /* equal rows: evenly spaced */
 .graph .branch h3 {
   position: relative; z-index: 1; flex: none;
   margin: 2px var(--s2) 0; padding: 1px var(--s2);
