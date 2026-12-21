@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from auto_patchinator.actions.types import Action, ActionKind, ExpectStep, Identity
+from auto_patchinator.executor.splunk_cli import RESYNC_SUBCOMMAND
 
 SPLUNK_BIN = "/opt/splunk/bin/splunk"
 SPLUNK_BIN_INDEXER = "/splunkdata/splunk/bin/splunk"
@@ -237,13 +238,14 @@ def indexer_sequences() -> RoleSequences:
 def search_head_simple_sequences() -> RoleSequences:
     # No KVStore clean and no captain handling for the 3-node extra cluster - it does
     # have its own SHC captain/election (confirmed live, 2026-09-16 - see TODO.md),
-    # just not one this tool coordinates a transfer/revert around.
+    # just not one this tool coordinates a transfer/revert around, and whether that
+    # captain is static or dynamic doesn't matter, so nothing here checks it.
+    # No wait_for_scheduling_resumed either (operator, 2026-11-17): this cluster never
+    # runs scheduled searches, so "scheduling resumed" would never become true and the
+    # step would just burn its whole timeout on every host.
     return RoleSequences(
         stop_per_node=_default_stop(SPLUNK_BIN),
-        start_per_node=(
-            *_default_start(SPLUNK_BIN),
-            wait_for_scheduling_resumed(SPLUNK_BIN),
-        ),
+        start_per_node=_default_start(SPLUNK_BIN),
     )
 
 
@@ -254,6 +256,11 @@ def search_head_simple_sequences() -> RoleSequences:
 # STREAMSETS_PIPELINE's poll interval/timeout were tuned after seeing real timings.
 _CAPTAIN_POLL_INTERVAL_SECONDS = 15
 _CAPTAIN_TIMEOUT_SECONDS = 600
+# Pause between the revert's step 1 (election true on every member except the captain)
+# and step 2 (the captain itself, then the bootstrap). Operator, 2026-11-23: the revert
+# seemed to fail in the last activity, so give the members time to settle first. Not
+# verified live that this is what was failing - see TODO.md.
+CAPTAIN_REVERT_SETTLE_SECONDS = 90
 
 
 def captain_transfer_static(new_captain_host: str, cluster_hostnames: tuple[str, ...]) -> Action:
@@ -299,14 +306,60 @@ def captain_revert_dynamic(captain_host: str, cluster_hostnames: tuple[str, ...]
         cluster_hostnames=cluster_hostnames,
         poll_interval_seconds=_CAPTAIN_POLL_INTERVAL_SECONDS,
         timeout_seconds=_CAPTAIN_TIMEOUT_SECONDS,
+        settle_seconds=CAPTAIN_REVERT_SETTLE_SECONDS,
         note=f"Re-enable dynamic election cluster-wide and bootstrap from {captain_host} "
              "so a real election can pick the ongoing captain.",
     )
 
 
+# A member that just came back can be missing from the captain's list for a few minutes
+# (registration took 40-130 s per member on 2026-11-23 and 2026-11-19, longer when all
+# ten uploaded at once), so the check re-reads for a short while before it reports a
+# problem. Each stretched-SH start already ended with wait_for_scheduling_resumed, so
+# this is only a grace period, not a wait for a restart.
+_SYNC_CHECK_POLL_INTERVAL_SECONDS = 30
+_SYNC_CHECK_TIMEOUT_SECONDS = 180
+
+
+def shc_sync_check(captain_host: str, cluster_hostnames: tuple[str, ...]) -> Action:
+    """Injected once, as a post_group action of the LAST step that starts a stretched
+    search head (so every stretched SH is up again), before the end-of-plan captain
+    revert. Read-only: asks the cluster (captain_host first, the temporary captain on
+    the untouched site; any other member if it does not answer) for
+    `splunk show shcluster-status --verbose` and checks that every host in
+    cluster_hostnames is listed with out_of_sync_node=0 and status Up. If one is not,
+    it FAILS with the resync command to run on that member (operator, 2026-11-23: a
+    member that never re-registered stayed outside the cluster for ~4 days and
+    `splunk resync shcluster-replicated-config` fixed it) - the failure menu then
+    lets the operator run it by hand and retry. The tool never runs the resync
+    itself. Needs Splunk API credentials (-auth); forced manual without them, in which
+    case this note is the instruction."""
+    return Action(
+        name="check_shc_sync",
+        kind=ActionKind.SHC_SYNC_CHECK,
+        identity=Identity.SPLUNK,
+        captain_host=captain_host,
+        cluster_hostnames=cluster_hostnames,
+        poll_interval_seconds=_SYNC_CHECK_POLL_INTERVAL_SECONDS,
+        timeout_seconds=_SYNC_CHECK_TIMEOUT_SECONDS,
+        note=(
+            "Every stretched search head is up again: check that none is out of sync "
+            "with the captain, on any member:\n"
+            f"   {SPLUNK_BIN} show shcluster-status --verbose -auth <user>:<password>\n"
+            "Every member must be listed under Members with status : Up and "
+            "out_of_sync_node : 0. A member that is missing from the list, or shows "
+            "out_of_sync_node : 1, is outside the cluster (restarting it does not fix "
+            "that). Run, as splunk on THAT member:\n"
+            f"   {SPLUNK_BIN} {RESYNC_SUBCOMMAND}\n"
+            "(add -auth <user>:<password> if it asks), then check again."
+        ),
+    )
+
+
 def search_head_stretched_sequences() -> RoleSequences:
     # Captain transfer/revert are injected once per wave (before the first stop / at the end of the last step)
-    # by build_run_plan, not repeated per group. clean_kvstore must run before
+    # by build_run_plan, not repeated per group; so is the SHC sync check (after the last
+    # stretched-SH start). clean_kvstore must run before
     # start_splunk, not after - the KV store is cleaned while splunk is still down.
     # It's only needed when the node was down long enough for its local copy to go
     # stale, so automatic mode asks the operator per host, right before it runs

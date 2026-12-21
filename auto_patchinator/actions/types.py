@@ -23,6 +23,7 @@ class ActionKind(str, Enum):
     STREAMSETS_PIPELINE = "streamsets_pipeline"  # POST start/stop, then poll status until target or timeout
     CAPTAIN_TRANSFER = "captain_transfer"  # set a static captain cluster-wide, then poll to confirm
     CAPTAIN_REVERT = "captain_revert"  # re-enable dynamic election cluster-wide + bootstrap, then poll to confirm
+    SHC_SYNC_CHECK = "shc_sync_check"  # read-only: is every stretched SH registered + in sync? else suggest the resync
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,9 @@ class Action:
     target_status: str | None = None
     captain_host: str | None = None
     cluster_hostnames: tuple[str, ...] | None = None
+    # CAPTAIN_REVERT only: pause between re-enabling election on the other members and
+    # doing the captain itself + bootstrap (None/0 = no pause)
+    settle_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if self.kind == ActionKind.PLAIN and not self.command:
@@ -71,9 +75,11 @@ class Action:
                 f"action {self.name!r}: STREAMSETS_PIPELINE action requires pipeline_id, "
                 "target_status, and poll_interval_seconds"
             )
-        if self.kind in (ActionKind.CAPTAIN_TRANSFER, ActionKind.CAPTAIN_REVERT) and (
-            not self.captain_host or not self.cluster_hostnames or self.poll_interval_seconds is None
-        ):
+        # captain_host is the member asked first for `show shcluster-status` when the kind
+        # is SHC_SYNC_CHECK (the temporary captain: a host on the untouched site).
+        if self.kind in (
+            ActionKind.CAPTAIN_TRANSFER, ActionKind.CAPTAIN_REVERT, ActionKind.SHC_SYNC_CHECK
+        ) and (not self.captain_host or not self.cluster_hostnames or self.poll_interval_seconds is None):
             raise ValueError(
                 f"action {self.name!r}: {self.kind.value} action requires captain_host, "
                 "cluster_hostnames, and poll_interval_seconds"
@@ -87,6 +93,7 @@ class Action:
                 ActionKind.STREAMSETS_PIPELINE,
                 ActionKind.CAPTAIN_TRANSFER,
                 ActionKind.CAPTAIN_REVERT,
+                ActionKind.SHC_SYNC_CHECK,
             )
             and self.identity is None
         ):

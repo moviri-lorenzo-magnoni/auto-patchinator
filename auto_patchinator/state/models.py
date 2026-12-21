@@ -31,6 +31,23 @@ class ActionState:
     output: str | None = None
     error: str | None = None
     updated_at: str = field(default_factory=now_iso)
+    # Past attempts that were superseded (a retry, or an operator override like
+    # mark-done/skip applied without retrying) instead of being the action's final
+    # outcome - report.py renders these so a run report shows every failed attempt,
+    # not just the final status. Each entry: {"status", "output", "error", "at"}.
+    history: list[dict] = field(default_factory=list)
+
+    def archive_if_failed(self) -> None:
+        """Called right before overwriting status with something else - if the
+        current attempt already failed, keep a record of it instead of silently
+        losing it to the overwrite."""
+        if self.status == ActionStatus.FAILED:
+            self.history.append({
+                "status": self.status.value,
+                "output": self.output,
+                "error": self.error,
+                "at": self.updated_at,
+            })
 
     def to_dict(self) -> dict:
         return {
@@ -39,6 +56,7 @@ class ActionState:
             "output": self.output,
             "error": self.error,
             "updated_at": self.updated_at,
+            "history": self.history,
         }
 
     @staticmethod
@@ -49,6 +67,7 @@ class ActionState:
             output=data.get("output"),
             error=data.get("error"),
             updated_at=data.get("updated_at", now_iso()),
+            history=data.get("history", []),
         )
 
 

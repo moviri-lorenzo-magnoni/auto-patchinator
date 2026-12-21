@@ -648,7 +648,7 @@ same concrete host both directions use:
   to a 600s timeout (15s apart) - no live data yet on real settle time, so this starts
   conservative, same as `SCHEDULER_WAIT`.
 - **At the end of the wave (last step of the plan, post-group)** — re-enables dynamic election on
-  every member except the current captain (concurrently), then the captain itself,
+  every member except the current captain (concurrently), then pauses 90 s (`CAPTAIN_REVERT_SETTLE_SECONDS`, added 2026-11-23 on the operator's suggestion; skipped if any member failed), then the captain itself,
   then from that host,
   `bootstrap shcluster-captain -servers_list "https://host1.sky.local:8089,..." -auth admin:<password>`
   — the server list is the actual full set of stretched-SH hostnames across both sites
@@ -663,6 +663,35 @@ exactly this reason (see [§13](#13-known-issues-and-operational-findings)). For
 manual if any cluster host has the splunk identity marked CyberArk-GUI-only, or if
 Splunk API credentials aren't configured (the verification poll needs `-auth` even
 though `edit shcluster-config` itself doesn't).
+
+#### SHC sync check (`ActionKind.SHC_SYNC_CHECK`, `check_shc_sync`, added 2026-11-23)
+
+Injected **once**, as a post-group action of the **last step that starts a stretched
+search head** (i.e. as soon as every stretched SH is up again), so it runs *before* the
+end-of-plan revert above, which stays where it is. Read-only: it reads
+`show shcluster-status --verbose -auth ...` (asking the temporary captain first, any
+other reachable member if it does not answer) and requires every stretched-SH host to be
+listed with `out_of_sync_node : 0` and `status : Up`. A member that has just come back
+may need a few minutes to register, so it re-reads every 30 s for up to 3 minutes before
+reporting.
+
+If a member is **not listed** (never re-registered with the captain) or has
+`out_of_sync_node` != 0, the action **fails** through the normal failure menu with a red
+block naming the member(s) and the command to run, as splunk **on that member**:
+
+```
+/opt/splunk/bin/splunk resync shcluster-replicated-config
+```
+
+(add `-auth <user>:<password>` if it asks). The tool never runs it: the operator does,
+then picks `[r]` to re-check (the failed attempt stays in the report's history). A
+member that is listed and in sync but not Up is reported too, without the resync
+suggestion (it does not apply). Why this exists: on 2026-11-19 `prdrmlbbspksh03`
+stayed outside the stretched SHC for ~4 days (the captain did not list it, member
+registration kept timing out, restarts did not help) until the operator ran that
+resync on 2026-11-23. Forced manual without Splunk API credentials, with the same two
+commands as the instruction. Not verified live yet: the failure path ran only against
+fakes, the parsing against the real `show shcluster-status` shape.
 
 ---
 

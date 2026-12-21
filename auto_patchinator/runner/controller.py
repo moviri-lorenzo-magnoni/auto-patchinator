@@ -58,10 +58,13 @@ from auto_patchinator.actions.types import Action, ActionKind, Identity
 from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.executor import streamsets_api
 from auto_patchinator.executor.splunk_cli import (
+    RESYNC_SUBCOMMAND,
     find_member,
     parse_captain,
     parse_member_info,
+    parse_shcluster_members,
     scheduling_active,
+    sync_problems,
 )
 from auto_patchinator.executor.ssh import su_command
 from auto_patchinator.plan.run_plan import RunStepPlan
@@ -72,6 +75,7 @@ from auto_patchinator.state.models import (
     ActionState,
     ActionStatus,
     RunState,
+    now_iso,
 )
 from auto_patchinator.term import bold, clear_screen, cyan, green, progress_line, red, yellow
 
@@ -103,6 +107,7 @@ _AUTO_LABELS = {
     "backup_crontab": "backing up crontab",
     "disable_crontab": "disabling crontab",
     "enable_crontab": "restoring crontab",
+    "check_shc_sync": "checking every stretched search head is in sync",
 }
 
 _AUTO_LABEL_WIDTH = 50  # pad so the DONE/FAILED column lines up
@@ -142,6 +147,11 @@ _GUIDE_DESCRIPTIONS = {
         "crontab command is aliased to 'crontab -i': answer 'yes' at the confirmation."
     ),
     "enable_crontab": f"Restore the crontab from the {CRONTAB_BACKUP} copy.",
+    "check_shc_sync": (
+        "Catch a search head that came back outside the cluster (out of sync, or never "
+        "re-registered with the captain) before the activity is closed - a restart does "
+        "not fix that, a resync does."
+    ),
 }
 
 
@@ -220,6 +230,20 @@ def is_forced_manual(
         ):
             return True
         return any(
+            inventory.get(h).is_manual_only(Identity.SPLUNK) for h in (action.cluster_hostnames or ())
+        )
+    if action.kind == ActionKind.SHC_SYNC_CHECK:
+        # `show shcluster-status --verbose` needs -auth like every other cluster-wide
+        # check. Unlike the captain actions it only has to reach ONE member (any member
+        # reports the whole cluster), so CyberArk-GUI-only hosts only matter when
+        # every cluster host is one.
+        if not (
+            splunk_api_credentials
+            and splunk_api_credentials.username
+            and splunk_api_credentials.password
+        ):
+            return True
+        return all(
             inventory.get(h).is_manual_only(Identity.SPLUNK) for h in (action.cluster_hostnames or ())
         )
     if action.kind == ActionKind.STREAMSETS_PIPELINE:
@@ -342,6 +366,14 @@ class RunController:
         # same state file - see the module docstring.
         with self._state_lock:
             store.save(self.state, self._state_dir)
+
+    def _save_action_state(self, action_state: ActionState) -> None:
+        """Stamp the real wall-clock time of this status change before persisting -
+        updated_at otherwise stays frozen at the action's construction time, which
+        made every report timestamp meaningless (found live 2026-10-28 while adding
+        timestamps/failed-attempt history to report.py - see TODO.md)."""
+        action_state.updated_at = now_iso()
+        self._save()
 
     def _handle_quit(self) -> None:
         try:
@@ -691,13 +723,16 @@ class RunController:
         if answer == "q":
             return "quit"
         if answer == "s":
+            action_state.archive_if_failed()
             action_state.status = ActionStatus.SKIPPED
-            self._save()
+            self._save_action_state(action_state)
             print(yellow("         SKIPPED"))
             return "continue"
+        action_state.archive_if_failed()
         action_state.status = ActionStatus.SUCCESS
         action_state.output = "confirmed done manually by operator (manual guide)"
-        self._save()
+        action_state.error = None
+        self._save_action_state(action_state)
         print(green("         CONFIRMED"))
         return "continue"
 
@@ -754,14 +789,19 @@ class RunController:
         if answer == "s":
             for host_actions in per_host_map.values():
                 for _, action_state in host_actions:
+                    action_state.archive_if_failed()
                     action_state.status = ActionStatus.SKIPPED
+                    action_state.updated_at = now_iso()
             self._save()
             print(yellow(f"         SKIPPED for {len(hostnames)} host(s)"))
             return "continue"
         for host_actions in per_host_map.values():
             for _, action_state in host_actions:
+                action_state.archive_if_failed()
                 action_state.status = ActionStatus.SUCCESS
                 action_state.output = "confirmed done manually by operator (manual guide, batch)"
+                action_state.error = None
+                action_state.updated_at = now_iso()
         self._save()
         print(green(f"         CONFIRMED for {len(hostnames)} host(s)"))
         return "continue"
@@ -838,13 +878,16 @@ class RunController:
             if answer == "q":
                 return "quit"
             if answer == "s":
+                action_state.archive_if_failed()
                 action_state.status = ActionStatus.SKIPPED
-                self._save()
+                self._save_action_state(action_state)
                 print(yellow("    SKIPPED"))
                 return "continue"
+            action_state.archive_if_failed()
             action_state.status = ActionStatus.SUCCESS
             action_state.output = "confirmed done manually by operator"
-            self._save()
+            action_state.error = None
+            self._save_action_state(action_state)
             print(green("    CONFIRMED"))
             return "continue"
 
@@ -881,9 +924,10 @@ class RunController:
                     return "quit"
                 self._kvstore_clean_decision = answer not in ("n", "no")
             if not self._kvstore_clean_decision:
+                action_state.archive_if_failed()
                 action_state.status = ActionStatus.SKIPPED
                 action_state.output = "operator declined KV store clean for this run"
-                self._save()
+                self._save_action_state(action_state)
                 print(yellow(f"[{hostname}] {_auto_label(action)} ... SKIPPED (declined for this run)"))
                 return "continue"
         return self._attempt_with_retry(
@@ -961,6 +1005,12 @@ class RunController:
                             print(f"{prefix} {green(done)}{duration}")
                 return "continue"
 
+            # Archive this failed attempt now, before a retry (which re-executes and
+            # overwrites status/output/error for the new attempt) or an operator
+            # override (d/s below) can discard it - report.py shows every failed
+            # attempt, not just the final outcome.
+            action_state.archive_if_failed()
+
             # Held for the whole failure block (print + retry-menu input), same reason
             # as _confirm_manual_auto: exactly one host's failure is ever on screen /
             # reading stdin at a time, though other hosts keep running in the background.
@@ -975,11 +1025,12 @@ class RunController:
             if choice == "d":
                 action_state.status = ActionStatus.SUCCESS
                 action_state.output = "confirmed done manually by operator"
-                self._save()
+                action_state.error = None
+                self._save_action_state(action_state)
                 return "continue"
             if choice == "s":
                 action_state.status = ActionStatus.SKIPPED
-                self._save()
+                self._save_action_state(action_state)
                 return "continue"
             if choice == "q":
                 return "quit"
@@ -1025,13 +1076,16 @@ class RunController:
             if choice == "r":
                 return self._attempt_with_retry(scope, action, action_state, auto=False)
             if choice == "d":
+                action_state.archive_if_failed()
                 action_state.status = ActionStatus.SUCCESS
                 action_state.output = "confirmed done manually by operator"
-                self._save()
+                action_state.error = None
+                self._save_action_state(action_state)
                 return "continue"
             if choice == "s":
+                action_state.archive_if_failed()
                 action_state.status = ActionStatus.SKIPPED
-                self._save()
+                self._save_action_state(action_state)
                 return "continue"
             if choice == "b":
                 return "back"
@@ -1063,7 +1117,7 @@ class RunController:
         ok_prefix = "OK (dry-run, simulated only)" if self._dry_run else "OK"
         action_state.status = ActionStatus.IN_PROGRESS
         action_state.error = None
-        self._save()
+        self._save_action_state(action_state)
         _log.info(
             "executing %s / %s (kind=%s, identity=%s, dry_run=%s) command=%r",
             scope, action.name, action.kind.value,
@@ -1081,7 +1135,7 @@ class RunController:
                 if not quiet:
                     print(f"{green(ok_prefix)}: {scope} / {action.name}")
                 _log.info("success %s / %s: %s", scope, action.name, action_state.output)
-                self._save()
+                self._save_action_state(action_state)
                 return
 
             if action.kind == ActionKind.SCHEDULER_WAIT:
@@ -1098,6 +1152,10 @@ class RunController:
 
             if action.kind == ActionKind.CAPTAIN_REVERT:
                 self._execute_captain_revert(scope, action, action_state, quiet, ok_prefix)
+                return
+
+            if action.kind == ActionKind.SHC_SYNC_CHECK:
+                self._execute_shc_sync_check(scope, action, action_state, quiet, ok_prefix)
                 return
 
             role = self._inventory.get(scope).role if scope not in (PRE_GROUP_SCOPE, POST_GROUP_SCOPE) else None
@@ -1142,7 +1200,7 @@ class RunController:
             action_state.status = ActionStatus.FAILED
             action_state.error = str(exc)
             _log.exception("error running %s / %s", scope, action.name)
-        self._save()
+        self._save_action_state(action_state)
 
     def _execute_scheduler_wait(
         self,
@@ -1172,7 +1230,7 @@ class RunController:
             if not quiet:
                 print(f"{green(ok_prefix)}: {scope} / {action.name}")
             _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save()
+            self._save_action_state(action_state)
             return
 
         role = self._inventory.get(scope).role
@@ -1224,7 +1282,7 @@ class RunController:
                 print(f"{green(ok_prefix)}: {scope} / {action.name}")
         elif action_state.error:
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-        self._save()
+        self._save_action_state(action_state)
 
     def _execute_streamsets_pipeline(
         self,
@@ -1250,7 +1308,7 @@ class RunController:
             if not quiet:
                 print(f"{green(ok_prefix)}: {scope} / {action.name}")
             _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save()
+            self._save_action_state(action_state)
             return
 
         role = self._inventory.get(scope).role
@@ -1309,7 +1367,7 @@ class RunController:
                 print(f"{green(ok_prefix)}: {scope} / {action.name}")
         elif action_state.error:
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-        self._save()
+        self._save_action_state(action_state)
 
     def _run_captain_config_command(self, hostname: str, command: str, secret: str) -> tuple[str, bool, str]:
         """Opens its own ad-hoc connection (splunk identity - captain transfer/revert
@@ -1388,7 +1446,7 @@ class RunController:
             if not quiet:
                 print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
             _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save()
+            self._save_action_state(action_state)
             return
 
         captain_host = action.captain_host
@@ -1473,7 +1531,7 @@ class RunController:
                 print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
         elif action_state.error:
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-        self._save()
+        self._save_action_state(action_state)
 
     def _execute_captain_revert(
         self, scope: str, action: Action, action_state: ActionState, quiet: bool, ok_prefix: str
@@ -1494,7 +1552,7 @@ class RunController:
             if not quiet:
                 print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
             _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
-            self._save()
+            self._save_action_state(action_state)
             return
 
         captain_host = action.captain_host
@@ -1532,8 +1590,16 @@ class RunController:
                 f"{len(failures)} member(s) failed to re-enable dynamic election: " + "; ".join(failures)
             )
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-            self._save()
+            self._save_action_state(action_state)
             return
+
+        if other_members and action.settle_seconds:
+            # Only reached when every other member succeeded (a failure returns above).
+            self._print_captain_progress(
+                f"waiting {action.settle_seconds}s for the members to settle before the captain itself..."
+            )
+            _log.info("captain_revert: settling %ss between the other members and the captain", action.settle_seconds)
+            time.sleep(action.settle_seconds)
 
         connection = self._connection_factory(hostname=captain_host, identity=Identity.SPLUNK, role=role)
         try:
@@ -1605,7 +1671,130 @@ class RunController:
                 print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
         elif action_state.error:
             _log.error("failed %s / %s: %s", scope, action.name, action_state.error)
-        self._save()
+        self._save_action_state(action_state)
+
+    def _read_shcluster_members(
+        self, hostnames: list[str]
+    ) -> "tuple[dict[str, dict[str, str]], str] | None":
+        """Asks each host in turn (own ad-hoc splunk-identity connection, closed right
+        after) for `show shcluster-status --verbose -auth ...` and returns the parsed
+        Members section plus the host that answered; None if none of them gave a
+        readable one. Any member reports the whole cluster, so the first answer wins -
+        hostnames starts with the temporary captain (the most authoritative view)."""
+        creds = self._splunk_api_credentials
+        for hostname in hostnames:
+            role = self._inventory.get(hostname).role
+            command = f'{splunk_bin_for(role)} show shcluster-status --verbose -auth "{creds.username}:$AP_SECRET"'
+            connection = self._connection_factory(hostname=hostname, identity=Identity.SPLUNK, role=role)
+            try:
+                connection.connect()
+                result = connection.run_plain_with_secret(command, creds.password, timeout=30)
+                members = parse_shcluster_members(result.output)
+                if members:
+                    return members, hostname
+                _log.warning("shc_sync_check: no Members section in shcluster-status from %s", hostname)
+            except Exception:  # noqa: BLE001 - try the next member, the caller reports if none answered
+                _log.exception("shc_sync_check: could not read shcluster-status from %s", hostname)
+            finally:
+                try:
+                    connection.close()
+                except Exception:  # noqa: BLE001 - closing is best-effort
+                    pass
+        return None
+
+    def _execute_shc_sync_check(
+        self, scope: str, action: Action, action_state: ActionState, quiet: bool, ok_prefix: str
+    ) -> None:
+        """SHC_SYNC_CHECK: read-only. Reads the cluster's member list (captain_host
+        first, any other reachable member if it does not answer) and requires every
+        host in action.cluster_hostnames to be listed, out_of_sync_node=0 and Up. A
+        member that just came back may need a few minutes to register, so it re-reads
+        every poll_interval_seconds until timeout_seconds before failing. On failure
+        it SUGGESTS the resync (RESYNC_SUBCOMMAND, as splunk on the affected member) in
+        the failure block and leaves it to the operator, who then picks retry - this
+        tool never runs the resync itself. Only reached when Splunk API credentials
+        are configured (is_forced_manual routes it to a manual confirmation otherwise),
+        so self._splunk_api_credentials is never None here."""
+        if self._dry_run:
+            action_state.status = ActionStatus.SUCCESS
+            action_state.output = "simulated (dry-run) - cluster sync not actually checked"
+            if not quiet:
+                print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
+            _log.info("success %s / %s (dry-run, simulated)", scope, action.name)
+            self._save_action_state(action_state)
+            return
+
+        ask_order = [
+            h for h in dict.fromkeys((action.captain_host, *action.cluster_hostnames))
+            if not self._inventory.get(h).is_manual_only(Identity.SPLUNK)
+        ]
+        deadline = time.monotonic() + action.timeout_seconds
+        try:
+            while True:
+                found = self._read_shcluster_members(ask_order)
+                report = None
+                if found is not None:
+                    members, asked_via = found
+                    report = sync_problems(members, action.cluster_hostnames)
+                    _log.debug(
+                        "shc_sync_check poll via %s: needs_resync=%s not_up=%s",
+                        asked_via, report.needs_resync, report.not_up,
+                    )
+                    if report.ok:
+                        action_state.status = ActionStatus.SUCCESS
+                        action_state.output = (
+                            f"all {len(action.cluster_hostnames)} stretched search heads are registered, "
+                            f"Up and in sync (asked via {asked_via})"
+                        )
+                        break
+                if time.monotonic() >= deadline:
+                    action_state.status = ActionStatus.FAILED
+                    action_state.error, action_state.output = self._sync_check_failure(action, report)
+                    break
+                time.sleep(action.poll_interval_seconds)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the operator, not swallowed
+            action_state.status = ActionStatus.FAILED
+            action_state.error = str(exc)
+            _log.exception("error running %s / %s", scope, action.name)
+
+        if action_state.status == ActionStatus.SUCCESS:
+            _log.info("success %s / %s: %s", scope, action.name, action_state.output)
+            if not quiet:
+                print(f"{green(ok_prefix)}: {_scope_label(scope)} / {action.name}")
+        elif action_state.error:
+            _log.error("failed %s / %s: %s | %s", scope, action.name, action_state.error, action_state.output)
+        self._save_action_state(action_state)
+
+    def _sync_check_failure(self, action: Action, report) -> tuple[str, str]:
+        """(error, output) for a failed SHC_SYNC_CHECK. _print_failure shows the error
+        cut at 300 characters and only the last 8 lines of the output, so the error is
+        one short sentence and the output is a handful of lines, with the command to
+        run last."""
+        if report is None:
+            return (
+                f"could not read `show shcluster-status` from any stretched search head within "
+                f"{action.timeout_seconds}s",
+                "check the cluster by hand: "
+                f"{splunk_bin_for(self._inventory.get(action.captain_host).role)} "
+                "show shcluster-status --verbose -auth <user>:<password>",
+            )
+        resync_cmd = f"{splunk_bin_for(self._inventory.get(action.captain_host).role)} {RESYNC_SUBCOMMAND}"
+        lines: list[str] = []
+        if report.needs_resync:
+            lines.append(
+                "out of sync / not registered with the captain: "
+                + ", ".join(f"{h} ({why})" for h, why in report.needs_resync)
+            )
+            lines.append("suggested fix - run as splunk ON EACH of those members, then choose [r] to re-check:")
+            lines.append(f"   {resync_cmd}")
+            lines.append("(add -auth <user>:<password> if it asks; restarting the member does not fix this)")
+        if report.not_up:
+            lines.append(
+                "not Up (the resync does not apply - find out why): "
+                + ", ".join(f"{h} ({why})" for h, why in report.not_up)
+            )
+        names = [h for h, _ in report.needs_resync] + [h for h, _ in report.not_up]
+        return "stretched SHC not fully in sync: " + ", ".join(names), "\n".join(lines)
 
     def _is_forced_manual(self, scope: str, action: Action) -> bool:
         return is_forced_manual(

@@ -6,6 +6,41 @@ Open items, roughly in priority order.
 
 ## Recently done
 
+- [x] **SHC sync check after the last stretched search head is back up** (2026-11-23, operator:
+  "once all the search heads of the stretched SHC are up again check if any is out-of-sync and,
+  if so, suggest the resync command; the revert to dynamic must remain at the end of the
+  activity"). New `ActionKind.SHC_SYNC_CHECK` / `shc_sync_check()` (`check_shc_sync`), injected by
+  `_inject_captain_actions` as a post-group action of the last step that starts a stretched SH,
+  before the (unmoved) end-of-plan revert. `RunController._execute_shc_sync_check` reads
+  `show shcluster-status --verbose -auth` (temporary captain first, other members as fallback,
+  re-reads every 30 s for up to 180 s so a member still registering is not flagged) and
+  `splunk_cli.sync_problems` classifies each host: not listed / `out_of_sync_node` != 0 ->
+  FAILS with `splunk resync shcluster-replicated-config` to run as splunk on that member (the
+  operator runs it, then picks retry; the tool never runs it); listed but not Up -> reported
+  without the resync. Forced manual without Splunk API credentials. 24 new tests
+  (`tests/test_controller_sync_check.py`, `test_splunk_cli.py`, `test_run_plan.py`); the two
+  automatic-mode kvstore tests got one more scripted ENTER for the new forced-manual step. The
+  dry-run of the Wave 11 plan puts it in step 44 (last stretched-SH start) and keeps the revert
+  in step 88. **Not verified live:** the failure path ran only against fakes; the parsing
+  matches the real `show shcluster-status` shape. A state file saved BEFORE this change must not
+  be resumed (a post-group list gains one action; state is index-based): start a fresh run.
+  Background: `prdrmlbbspksh03` stayed out of the cluster ~4 days (2026-11-19 -> 11-23) until
+  that resync.
+
+- [x] **Captain revert pauses 90 s between the other members and the captain** (2026-11-23,
+  operator: the revert seemed to fail in the last patching activity, "maybe the procedure
+  was too fast, a 90s sleep between step 1 and 2 would help"). `captain_revert_dynamic` now
+  sets `Action.settle_seconds = CAPTAIN_REVERT_SETTLE_SECONDS` (90, `actions/sequences.py`);
+  `_execute_captain_revert` sleeps that long after every other member re-enabled election
+  and before touching the captain/bootstrap (skipped when a member failed, and in dry-run).
+  Shared with `tools/captain_switch --action dynamic`. 3 new tests in
+  `tests/test_controller_captain.py`. **Hypothesis, not verified live:** the local reports
+  (11-16/17, 11-18) record `revert_captain_dynamic: success` every time and the post-wave
+  health check (11-17 00:35) showed `election=dynamic`; the only failures there were
+  `wait_for_scheduling_resumed` timeouts on prdmilbbmsosh02/03 (MSO, already removed
+  2026-11-17). The failing run itself is not in `logs/`. If the revert still fails, get its
+  error text first.
+
 - [x] **Captain revert moved to the end of the wave** (2026-11-18, operator: "the captain
   revert to dynamic must be done at the end of the patching activity instead of
   immediately after turning up again the SH"). `_inject_captain_actions`
@@ -19,6 +54,91 @@ Open items, roughly in priority order.
   the operator: if the run stops before its last step, the cluster is left on the static
   captain, and the next pretest flags it (`captain_and_election`).
 
+- [x] **Run reports now show real event timestamps and every failed attempt, not
+  just the final outcome** (2026-10-28, operator feedback on the run report: "the
+  event timestamp could be really helpful, also it should be a little more verbose
+  showing the failed attempts and not just the final success"). Two latent bugs
+  made this impossible before: `ActionState.updated_at` was set once by its
+  dataclass default factory at construction and never touched again, so every
+  action's timestamp in a report was simply when the `RunState` object was built,
+  not when the action actually ran; and a retry (or an operator "mark done
+  manually"/"skip" override chosen after a failure, with or without retrying
+  first) overwrote `status`/`output`/`error` in place, so a failed attempt left no
+  trace anywhere outside the per-run DEBUG log once something superseded it. Fixed
+  both: `RunController._save_action_state(action_state)` (new helper, wraps
+  `self._save()`) stamps `action_state.updated_at = now_iso()` immediately before
+  persisting, and replaces every `self._save()` call site in `runner/controller.py`
+  that follows a terminal/in-progress status change (`_execute` and its
+  `_execute_scheduler_wait`/`_execute_streamsets_pipeline`/`_execute_captain_transfer`/
+  `_execute_captain_revert` helpers, the manual-guide confirm/skip paths, forced-manual
+  auto-confirm, the kvstore-clean decline path, and both the automatic- and
+  task-by-task-mode failure menus) - `self._save()` itself is now only used for the
+  unrelated `current_step` bookkeeping save in `run()`. `ActionState.archive_if_failed()`
+  (`state/models.py`, new method) appends a `{"status", "output", "error", "at"}`
+  snapshot to a new `ActionState.history` list when the current status is `FAILED`,
+  called right before every place that can overwrite a `FAILED` action with something
+  else - `_attempt_with_retry`'s retry-loop continuation and its own d/s choices
+  (archived once, right when the failure is first detected, so it isn't lost whichever
+  way the operator responds), `_handle_action`'s direct d/s (task-by-task mode without
+  ever choosing "run" again), manual-guide's single and batched confirm/skip, and
+  `_confirm_kvstore_clean_auto`'s decline branch (reachable on a resumed run if
+  `clean_kvstore` had previously failed). `history` defaults to `[]` and round-trips
+  through `to_dict`/`from_dict` (old state files without the key load fine).
+  `reports/report.py`'s `generate_markdown_report` renders every action line
+  leading with its timestamp truncated to date+time-to-the-second (`_format_
+  timestamp`, drops microseconds and the UTC offset - e.g. `2026-10-27T22:07:37`),
+  positioned right before the host it ran on: `- <timestamp> [<host>] <action>:
+  <status>`. An action with no `history` stays that one line (the common case);
+  one with `history` expands into a `<timestamp> attempt N: <status> - <error>`
+  line per archived attempt followed by a `<timestamp> final: ...` line (operator
+  follow-up, 2026-10-28: originally the timestamp trailed each line as `(at
+  <full-iso-timestamp>)` - moved to the front and truncated for readability). New
+  tests: `tests/test_reports_report.py` (report rendering), `tests/test_controller_
+  retry_history.py` (end-to-end through `RunController` - retry-then-succeed and
+  mark-done-after-failure both archive the attempt), plus three new cases in
+  `tests/test_state_store.py` (`archive_if_failed`'s own behavior, a save/load
+  round trip, and old-state-file backward compatibility). 277 tests passing (266 +
+  11 new). The latest real run's report (`reports/report-Vulnerability_Plan_
+  Wave10_27on28_10_26_v5-20261027T230737.md`) was regenerated from its state
+  file with these changes; since that run predates the `updated_at`-stamping fix
+  (every one of its 104 actions' `updated_at` was frozen within ~1ms of each
+  other at plan-build time, and `history` was empty everywhere - nothing had
+  ever recorded a failed attempt), the operator asked whether the real
+  per-action timestamps could be recovered just this once. They could: the
+  run's own DEBUG audit log (`logs/run-<run_id>.log`) has a real wall-clock
+  timestamp on every "executing"/"success"/"failed"/"error running"/"operator
+  chose"/"operator answered" line, so a one-off script (not committed -
+  `/tmp/.../scratchpad/backfill_timestamps.py` for this session) parsed it,
+  converted local (Europe/Rome, UTC+1 for this run's whole span) to UTC, and
+  patched `updated_at`/`history` directly in the saved state JSON (`store.save`
+  was deliberately NOT used, since it also touches `RunState.updated_at` via
+  `touch()` - would have overwritten the real run-completion time with today's
+  date; a `.bak` copy of the original was kept alongside it in `state/`). All
+  104 actions matched something in the log - none left unresolved. This surfaced
+  the run's real retries: 3 search heads' `wait_for_shcluster_member_healthy`
+  timed out once each at ~01:09 (the operator chose `q` to pause and resumed
+  the run later - 2 of them then passed on retry; the third, `prdmilbbspksh04`,
+  timed out a second time at 01:38 and was marked done manually), its
+  `wait_for_scheduling_resumed` likewise timed out once and was marked done
+  manually, and 3 indexers' `disable_boot_start` hit a 60s SSH timeout twice
+  each (the splunk user had no sudoers entry for it on those hosts, so `sudo`
+  sat waiting on a password prompt neither side could answer - see
+  `TimeoutReadingShell` in the traceback) before succeeding on a third retry.
+  Backfilling this also surfaced a real, independent bug: marking an action
+  done after a failure (`choice == "d"`, in both of `_attempt_with_retry`'s and
+  `_handle_action`'s failure-menu branches, plus the three manual-guide/forced-
+  manual confirm-success paths) set `status = SUCCESS` without clearing the
+  superseded failure's `error`, so the report rendered the self-contradictory
+  `final: success - timed out after 600s...`. Fixed at both ends: every one of
+  those branches now also sets `action_state.error = None`, and
+  `reports/report.py`'s `_format_action_lines` additionally ignores `action.
+  error` whenever `action.status == ActionStatus.SUCCESS` regardless of how it
+  got there, so this can't resurface from a path that forgets to clear it
+  (new test: `test_stale_error_is_ignored_on_a_success_action`). The header's
+  `Updated:` line was never affected (`RunState.updated_at` was already touched
+  correctly) and always showed the real completion time. Everything from the
+  next real run onward gets accurate timestamps/history live, with no
+  backfilling needed.
 - [x] **Merged the search-head post-restart membership-health check into the
   scheduling-resumed check - one step per node instead of two** (2026-10-28, operator
   feedback after reviewing the new `health-check` subcommand's live output: checking

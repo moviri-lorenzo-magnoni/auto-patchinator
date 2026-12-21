@@ -43,10 +43,11 @@ def _transfer_action(poll_interval=0, timeout=5):
     return action
 
 
-def _revert_action(poll_interval=0, timeout=5):
+def _revert_action(poll_interval=0, timeout=5, settle=0):
     action = captain_revert_dynamic(CAPTAIN, CLUSTER)
     object.__setattr__(action, "poll_interval_seconds", poll_interval)
     object.__setattr__(action, "timeout_seconds", timeout)
+    object.__setattr__(action, "settle_seconds", settle)   # real default is 90s: keep tests fast
     return action
 
 
@@ -241,6 +242,48 @@ def test_revert_success_on_first_poll(inventory):
         assert any("election true" in c[2] and f"https://{host}." in c[2] for c in election_calls), host
     bootstrap_calls = [c for c in log.calls if c[0] == CAPTAIN and c[1] == "run_plain_with_secret"]
     assert any("bootstrap" in c[2] for c in bootstrap_calls)
+
+
+def test_revert_action_defaults_to_a_90s_settle_pause():
+    assert captain_revert_dynamic(CAPTAIN, CLUSTER).settle_seconds == 90
+
+
+def test_revert_pauses_between_the_other_members_and_the_captain(inventory, monkeypatch):
+    log = _CallLog()
+    monkeypatch.setattr("auto_patchinator.runner.controller.time.sleep", lambda s: log.add("__settle__", "sleep", s))
+    factory = _make_factory(log, poll_outputs=[DYNAMIC_OUTPUT])
+    ctrl = _controller(inventory, factory)
+    action = _revert_action(settle=90)
+    action_state = ActionState(name=action.name)
+
+    ctrl._execute("__post_group__", action, action_state)
+
+    assert action_state.status == ActionStatus.SUCCESS
+    sleeps = [i for i, c in enumerate(log.calls) if c[0] == "__settle__"]
+    assert len(sleeps) == 1 and log.calls[sleeps[0]][2] == 90
+    # every other member's election call happened BEFORE the pause...
+    member_edits = [
+        i for i, c in enumerate(log.calls)
+        if c[0] in OTHER_MEMBERS and c[1] == "run_plain_with_secret" and "election true" in c[2]
+    ]
+    assert len(member_edits) == len(OTHER_MEMBERS) and max(member_edits) < sleeps[0]
+    # ...and the captain was not touched until after it
+    captain_first = min(i for i, c in enumerate(log.calls) if c[0] == CAPTAIN)
+    assert captain_first > sleeps[0]
+
+
+def test_revert_does_not_pause_when_a_member_failed(inventory, monkeypatch):
+    log = _CallLog()
+    monkeypatch.setattr("auto_patchinator.runner.controller.time.sleep", lambda s: log.add("__settle__", "sleep", s))
+    factory = _make_factory(log, fail_hosts={"fw01"})
+    ctrl = _controller(inventory, factory)
+    action = _revert_action(settle=90)
+    action_state = ActionState(name=action.name)
+
+    ctrl._execute("__post_group__", action, action_state)
+
+    assert action_state.status == ActionStatus.FAILED
+    assert "__settle__" not in log.hostnames_touched()
 
 
 def test_revert_fails_when_a_member_fails(inventory):

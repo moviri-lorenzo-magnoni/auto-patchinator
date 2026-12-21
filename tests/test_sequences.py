@@ -38,6 +38,16 @@ def test_search_head_stretched_cleans_kvstore_before_starting():
     ]
 
 
+def test_search_head_simple_start_does_not_wait_for_scheduling():
+    """The MSO cluster never runs scheduled searches (operator, 2026-11-17): a
+    wait_for_scheduling_resumed there could never succeed and would burn its whole
+    timeout on every host. It also has no KV store clean and no captain handling."""
+    seq = get_role_sequences("anyhost", NodeRole.SEARCH_HEAD_SIMPLE)
+    assert [a.name for a in seq.start_per_node] == ["enable_boot_start", "daemon_reload", "start_splunk"]
+    assert [a.name for a in seq.stop_per_node] == ["stop_splunk", "disable_boot_start"]
+    assert not any(a.kind == ActionKind.SCHEDULER_WAIT for a in seq.start_per_node)
+
+
 def test_clean_kvstore_skips_the_interactive_confirmation():
     """Without --answer-yes, splunk interactively confirms the drop ('Are you sure you
     want to continue [y/n]?') - a PLAIN action can't answer that, so it just hangs

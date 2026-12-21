@@ -162,12 +162,13 @@ def test_pretest_skips_splunk_checks_when_only_a_token_is_configured(inventory, 
     assert "SKIPPED" in capsys.readouterr().out
 
 
-def test_pretest_checks_captain_and_kvstore_once_per_distinct_search_head_role(inventory, monkeypatch):
+def test_pretest_checks_kvstore_per_search_head_role_and_captain_only_for_the_stretched_cluster(inventory, monkeypatch):
     """shx01/shx02 (search_head_stretched) and shs01 (search_head_simple) are two
-    separate search head clusters - both shcluster-status AND kvstore-status should
-    be queried once per role (against that role's first host), not once per host and
-    not just once overall - each single query already reports the whole cluster's
-    picture from that host's point of view."""
+    separate search head clusters - kvstore-status is queried once per role (against
+    that role's first host), not once per host and not just once overall - each single
+    query already reports the whole cluster's picture from that host's point of view.
+    shcluster-status (captain/election) is asked for the stretched cluster only: the
+    MSO captain is never touched by a wave, so it is not checked (operator, 2026-11-17)."""
     plan = _plan(inventory, {1: ("shx01", "shx02", "shs01")})
     monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", _ok_connectivity())
 
@@ -175,16 +176,32 @@ def test_pretest_checks_captain_and_kvstore_once_per_distinct_search_head_role(i
     responses = {
         ("shx01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shx01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
-        ("shs01", "shcluster-status"): SHCLUSTER_STATUS_DYNAMIC,
         ("shs01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
     }
     monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses, calls))
 
     ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
     assert ok is True
-    assert sorted(calls) == [("shs01", "kvstore-status"), ("shs01", "shcluster-status"),
-                             ("shx01", "kvstore-status"), ("shx01", "shcluster-status")]
+    assert sorted(calls) == [("shs01", "kvstore-status"), ("shx01", "kvstore-status"), ("shx01", "shcluster-status")]
     assert not any(h == "shx02" for h, _sub in calls)  # shx02 never queried - shx01 covers the role
+
+
+def test_simple_cluster_with_a_static_captain_is_not_flagged(inventory, monkeypatch, capsys):
+    """Whether the MSO cluster's captain is static or dynamic doesn't matter, so the
+    pretest must neither ask for it nor warn about it (operator, 2026-11-17)."""
+    plan = _plan(inventory, {1: ("shs01",)})
+    monkeypatch.setattr("auto_patchinator.preflight.check_connectivity", _ok_connectivity())
+    calls = []
+    responses = {
+        ("shs01", "shcluster-status"): SHCLUSTER_STATUS_STATIC,  # would be a red flag on the stretched cluster
+        ("shs01", "kvstore-status"): KVSTORE_STATUS_ALL_HEALTHY,
+    }
+    monkeypatch.setattr("auto_patchinator.preflight._splunk_show", _fake_splunk_show(responses, calls))
+
+    ok = preflight.run_pretest(plan, inventory, Credentials("u", "p"), "gw", 22, CREDS)
+    assert ok is True
+    assert calls == [("shs01", "kvstore-status")]
+    assert "STATIC" not in capsys.readouterr().out
 
 
 def test_static_captain_election_is_flagged_as_a_problem(inventory, monkeypatch, capsys):

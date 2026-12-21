@@ -8,6 +8,14 @@ and pass the raw output in. Shared by the pre-patch pretest's captain/kvstore ch
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from typing import Iterable
+
+# What to run, as the splunk user ON the affected member, when it is out of sync with
+# the captain or was never registered with it (user, 2026-11-23: it brought
+# prdrmlbbspksh03 back after ~4 days outside the stretched SHC; restarts had not).
+# Appended to the member's own splunk binary path, e.g. /opt/splunk/bin/splunk.
+RESYNC_SUBCOMMAND = "resync shcluster-replicated-config"
 
 
 def normalize_line_endings(output: str) -> str:
@@ -106,6 +114,46 @@ def member_health(fields: dict[str, str] | None) -> tuple[bool, str]:
     }
     description = "  ".join(f"{name}={fields.get(name, '<missing>')!r}" for name in _REQUIRED_HEALTHY_FIELDS)
     return not unmet, description
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    """Result of sync_problems: (hostname, why) pairs. needs_resync is what
+    `splunk resync shcluster-replicated-config` is for; not_up is a member that is
+    registered and in sync but not Up (stopped/restarting) - a different problem the
+    resync does not address."""
+
+    needs_resync: tuple[tuple[str, str], ...] = ()
+    not_up: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        return not self.needs_resync and not self.not_up
+
+
+def sync_problems(members: dict[str, dict[str, str]], hostnames: Iterable[str]) -> SyncReport:
+    """Compare the captain's view of the cluster (parse_shcluster_members of `splunk
+    show shcluster-status --verbose`) against the hostnames that SHOULD be members.
+    A hostname lands in needs_resync when the cluster does not list it at all (never
+    registered with the captain: the signature of prdrmlbbspksh03 on 2026-11-19,
+    "not found in shcluster-status output") or lists it with out_of_sync_node != 0.
+    A listed, in-sync member whose status is not Up lands in not_up. Deliberately does
+    not look at restart_required: that is a pending restart, not a sync problem."""
+    needs_resync: list[tuple[str, str]] = []
+    not_up: list[tuple[str, str]] = []
+    for hostname in hostnames:
+        fields = find_member(members, hostname)
+        if fields is None:
+            needs_resync.append((hostname, "not listed by the captain (not registered)"))
+            continue
+        out_of_sync = fields.get("out_of_sync_node", "<missing>")
+        if out_of_sync != "0":
+            needs_resync.append((hostname, f"out_of_sync_node={out_of_sync!r}"))
+            continue
+        status = fields.get("status", "<missing>")
+        if status != "Up":
+            not_up.append((hostname, f"status={status!r}"))
+    return SyncReport(needs_resync=tuple(needs_resync), not_up=tuple(not_up))
 
 
 def parse_member_info(output: str) -> dict[str, str]:

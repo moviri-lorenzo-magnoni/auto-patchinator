@@ -13,6 +13,7 @@ from auto_patchinator.actions.sequences import (
     captain_transfer_static,
     get_role_sequences,
     manual_todo,
+    shc_sync_check,
 )
 from auto_patchinator.actions.types import Action
 from auto_patchinator.config.inventory import Inventory
@@ -120,7 +121,10 @@ def _inject_captain_actions(
     and captain revert once at the very end of the wave (post-group actions of the
     LAST step of the plan, whatever its role), not right after the last stretched-SH
     start - the cluster stays on the static captain until the whole patching activity
-    is done (operator, 2026-11-18)."""
+    is done (operator, 2026-11-18). Also inject the SHC sync check (operator,
+    2026-11-23) as a post-group action of the last step that starts a stretched SH,
+    i.e. as soon as every stretched SH is up again; the revert stays at the end of the
+    plan, so when both land on the same step the check comes first."""
     if not inventory.stretched_sh_sites:
         return plans
 
@@ -176,6 +180,14 @@ def _inject_captain_actions(
                 "untouched site - inventory.hosts.yaml is missing one, can't identify "
                 "the temporary captain to revert"
             )
+        # Sync check first, on the last stretched-SH start step. The revert below
+        # re-reads result[end_idx] AFTER this replace, so if that is the same step the
+        # check lands before the revert (and both before send_mail, appended later).
+        p = result[last_start_idx]
+        result[last_start_idx] = dataclasses.replace(
+            p,
+            post_group_actions=p.post_group_actions + (shc_sync_check(captain_host, cluster_hostnames),),
+        )
         end_idx = len(result) - 1
         p = result[end_idx]
         result[end_idx] = dataclasses.replace(

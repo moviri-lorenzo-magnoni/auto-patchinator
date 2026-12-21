@@ -97,3 +97,66 @@ def test_group_actions_deduped_per_role_not_per_host(inventory):
     assert set(plans[0].per_host_actions) == {"ix01", "ix02"}
     names = [a.name for a in plans[0].pre_group_actions]
     assert len(names) == len(set(names))
+
+
+def _names(plan):
+    return [a.name for a in plan.post_group_actions]
+
+
+def test_sync_check_runs_after_the_last_stretched_sh_start_and_before_the_revert(inventory):
+    """When the last stretched-SH start is also the last step of the plan, the sync
+    check lands right before the revert (the revert stays at the very end, and
+    send_mail after both)."""
+    rows = [
+        make_raw(2, "Stop application Group 1", deps=()),    # stretched shx01
+        make_raw(4, "Start application Group 1", deps=(2,)),  # last stretched-SH start, last step
+    ]
+    plans = _plan(rows, {1: ("shx01",)}, inventory)
+
+    assert _names(plans[-1])[-3:] == ["check_shc_sync", "revert_captain_dynamic", "send_mail"]
+    check = next(a for a in plans[-1].post_group_actions if a.name == "check_shc_sync")
+    assert check.captain_host == "shx02"                     # temporary captain: the untouched site
+    assert check.cluster_hostnames == ("shx01", "shx02")     # the whole stretched cluster, both sites
+
+
+def test_sync_check_is_on_the_last_stretched_sh_start_not_at_the_end_of_the_plan(inventory):
+    """Later steps (forwarder, indexer starts) still run after the check; only the
+    revert waits for the end of the plan (operator, 2026-11-18, unchanged)."""
+    rows = [
+        make_raw(2, "Stop application Group 1", deps=()),    # stretched shx01
+        make_raw(3, "Stop application Group 2", deps=(2,)),  # forwarder fw01
+        make_raw(4, "Start application Group 1", deps=(3,)),  # last stretched-SH start
+        make_raw(5, "Start application Group 2", deps=(4,)),  # forwarder start, after it
+        make_raw(6, "Start application Group 3", deps=(5,)),  # indexer start, the final step
+    ]
+    plans = _plan(rows, {1: ("shx01",), 2: ("fw01",), 3: ("ix01",)}, inventory)
+
+    with_check = [p for p in plans if "check_shc_sync" in _names(p)]
+    assert [p.excel_step for p in with_check] == [4]
+    assert _names(with_check[0])[-2:] == ["check_shc_sync", "send_mail"]
+    # the revert did not move
+    with_revert = [p for p in plans if "revert_captain_dynamic" in _names(p)]
+    assert [p.excel_step for p in with_revert] == [plans[-1].excel_step]
+    assert _names(plans[-1])[-2:] == ["revert_captain_dynamic", "send_mail"]
+    assert "check_shc_sync" not in _names(plans[-1])
+
+
+def test_sync_check_once_even_with_two_stretched_sh_start_steps(inventory):
+    rows = [
+        make_raw(2, "Stop application Group 1", deps=()),    # stretched shx01
+        make_raw(4, "Start application Group 1", deps=(2,)),
+        make_raw(5, "Stop application Group 2", deps=(4,)),  # stretched shx02
+        make_raw(7, "Start application Group 2", deps=(5,)),  # the LAST stretched-SH start
+    ]
+    plans = _plan(rows, {1: ("shx01",), 2: ("shx02",)}, inventory)
+    checks = [(p.excel_step, a.name) for p in plans for a in p.post_group_actions if a.name == "check_shc_sync"]
+    assert checks == [(7, "check_shc_sync")]
+
+
+def test_no_sync_check_without_a_stretched_sh_start(inventory):
+    rows = [
+        make_raw(2, "Stop application Group 1", deps=()),   # stretched shx01
+        make_raw(3, "Start application Group 2", deps=(2,)),  # forwarder only
+    ]
+    plans = _plan(rows, {1: ("shx01",), 2: ("fw01",)}, inventory)
+    assert not [a for p in plans for a in p.post_group_actions if a.name == "check_shc_sync"]

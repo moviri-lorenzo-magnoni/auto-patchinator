@@ -4,7 +4,7 @@ from auto_patchinator.plan.action_mapping import map_team_steps
 from auto_patchinator.plan.dependency import resolve_order
 from auto_patchinator.plan.run_plan import build_run_plan
 from auto_patchinator.state import store
-from auto_patchinator.state.models import ActionStatus
+from auto_patchinator.state.models import ActionState, ActionStatus
 from tests.conftest import TEAM, make_raw
 
 
@@ -77,3 +77,50 @@ def test_prune_other_states_single_run_deletes_nothing(tmp_path: Path, inventory
     state = store.build_initial_state("only-one", "p.xlsx", "s", plan)
     store.save(state, tmp_path)
     assert store.prune_other_states(tmp_path, "only-one") == []
+
+
+def test_archive_if_failed_records_a_snapshot_only_when_currently_failed():
+    action = ActionState(name="stop_splunk")
+    action.archive_if_failed()
+    assert action.history == []
+
+    action.status = ActionStatus.FAILED
+    action.error = "exit code 1"
+    action.updated_at = "2026-10-27T23:08:40+00:00"
+    action.archive_if_failed()
+    assert action.history == [{
+        "status": "failed", "output": None, "error": "exit code 1", "at": "2026-10-27T23:08:40+00:00",
+    }]
+
+    # a second failure is archived too (the first entry isn't clobbered)
+    action.error = "connection reset"
+    action.updated_at = "2026-10-27T23:09:10+00:00"
+    action.archive_if_failed()
+    assert len(action.history) == 2
+    assert action.history[1]["error"] == "connection reset"
+
+
+def test_history_survives_a_save_load_roundtrip(tmp_path: Path, inventory):
+    plan = _run_plan(inventory)
+    state = store.build_initial_state("hist", "p.xlsx", "s", plan)
+    action = state.steps[2].per_host["dp01"][0]
+    action.status = ActionStatus.FAILED
+    action.error = "exit code 1"
+    action.archive_if_failed()
+    action.status = ActionStatus.SUCCESS
+    action.error = None
+
+    path = store.save(state, tmp_path)
+    loaded = store.load(path)
+
+    loaded_action = loaded.steps[2].per_host["dp01"][0]
+    assert loaded_action.status == ActionStatus.SUCCESS
+    assert len(loaded_action.history) == 1
+    assert loaded_action.history[0]["error"] == "exit code 1"
+
+
+def test_action_state_from_dict_defaults_history_for_old_state_files():
+    """State files saved before `history` existed don't have the key at all -
+    loading one must not crash."""
+    action = ActionState.from_dict({"name": "stop_splunk", "status": "success"})
+    assert action.history == []

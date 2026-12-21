@@ -238,6 +238,19 @@ def test_shc_captain_and_election_static_is_not_a_failure(inventory, monkeypatch
     assert "election=STATIC" in stretched.detail
 
 
+def test_shc_captain_and_election_never_queries_the_simple_cluster(inventory, monkeypatch):
+    """Whether the MSO cluster's captain is static or dynamic doesn't matter (operator,
+    2026-11-17), so there is no captain/election result for it and no query to it."""
+    calls = []
+    monkeypatch.setattr(hc, "_run_splunk_command", _fake_run_splunk_command({
+        "shx01": SHCLUSTER_STATUS_DYNAMIC,
+        "shs01": SHCLUSTER_STATUS_STATIC,
+    }, calls))
+    results = hc._shc_captain_and_election_check(_ctx(inventory))
+    assert [r.scope for r in results] == ["stretched cluster"]
+    assert "shs01" not in [c[0] for c in calls]
+
+
 def test_shc_captain_and_election_skips_cluster_with_no_members(inventory):
     """An inventory with no search-head hosts at all (of either role) should produce
     no results rather than an error - no host to even attempt a query against."""
@@ -275,7 +288,20 @@ def test_shc_scheduling_check_maps_active_and_inactive(inventory, monkeypatch):
     by_scope = {r.scope: r for r in results}
     assert by_scope["shx01"].passed is True
     assert by_scope["shx02"].passed is False
-    assert by_scope["shs01"].passed is False
+
+
+def test_shc_scheduling_check_never_queries_the_simple_cluster(inventory, monkeypatch):
+    """The MSO cluster never runs scheduled searches (operator, 2026-11-17): a 0 or
+    missing active_historical_search_count there is normal, so it is not checked at all."""
+    calls = []
+    monkeypatch.setattr(hc, "_run_splunk_command", _fake_run_splunk_command({
+        "shs01": MEMBER_INFO_INACTIVE,
+        "shx01": MEMBER_INFO_ACTIVE,
+        "shx02": MEMBER_INFO_ACTIVE,
+    }, calls))
+    results = hc._shc_scheduling_check(_ctx(inventory))
+    assert "shs01" not in {r.scope for r in results}
+    assert "shs01" not in [c[0] for c in calls]
 
 
 def test_shc_scheduling_zero_count_on_the_captain_is_not_a_failure(inventory, monkeypatch):

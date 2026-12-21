@@ -1,7 +1,7 @@
 """Read-only, structured health checks for the `health-check` subcommand - entirely
 new, additive code. Deliberately does NOT import preflight.py's private helpers
-(_splunk_show/_check_kvstore) even though captain_switch.py (an uncommitted personal
-script) already does - this module is committed, tested code, so it stays
+(_splunk_show/_check_kvstore) even though captain_switch.py (SKY/tools/captain_switch, outside
+this repo) already does - this module is committed, tested code, so it stays
 self-contained instead of coupling to another module's internals. It only reuses the
 stable, already-multiply-used PUBLIC parsing helpers in executor/splunk_cli.py
 (parse_captain, parse_shcluster_members, member_health, find_member,
@@ -285,28 +285,20 @@ def _shc_cluster_membership_check(ctx: CheckContext) -> list[CheckResult]:
 
 
 def _shc_captain_and_election_check(ctx: CheckContext) -> list[CheckResult]:
-    results: list[CheckResult] = []
+    # Stretched cluster only: the simple (MSO) cluster's captain is never touched by a
+    # wave and whether it is static or dynamic doesn't matter (operator, 2026-11-17),
+    # so there is nothing to check there.
     stretched = _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_STRETCHED)
-    simple = _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_SIMPLE)
-    if stretched:
-        results += _shc_captain_and_election(ctx, "stretched cluster", stretched)
-    if simple:
-        results += _shc_captain_and_election(ctx, "simple cluster", simple)
-    return results
+    return _shc_captain_and_election(ctx, "stretched cluster", stretched) if stretched else []
 
 
 def _shc_scheduling_check(ctx: CheckContext) -> list[CheckResult]:
-    # Stretched and simple are separate SHC clusters with independent captains (see
-    # CLAUDE.md) - checked separately, same as captain_and_election/kvstore_sync
-    # above, so each cluster's own captain is the one _shc_scheduling special-cases.
-    results: list[CheckResult] = []
+    # Stretched cluster only: the simple (MSO) cluster never runs scheduled searches
+    # (operator, 2026-11-17), so a 0 / missing active_historical_search_count there is
+    # normal and would only show up as a false FAIL. Same reason its post-start
+    # scheduling wait was removed (actions/sequences.py).
     stretched = _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_STRETCHED)
-    simple = _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_SIMPLE)
-    if stretched:
-        results += _shc_scheduling(ctx, stretched)
-    if simple:
-        results += _shc_scheduling(ctx, simple)
-    return results
+    return _shc_scheduling(ctx, stretched) if stretched else []
 
 
 def _shc_kvstore_check(ctx: CheckContext) -> list[CheckResult]:

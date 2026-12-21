@@ -30,7 +30,9 @@ being available:
           the current SHC captain is, and whether election is dynamic or static.
           Static outside of an active wave's captain-transfer window is a red flag -
           most likely a prior wave's captain-transfer was never reverted
-          (revert_captain_dynamic).
+          (revert_captain_dynamic). Stretched cluster only: the simple (MSO)
+          cluster's captain is never touched by a wave, so it is not checked
+          (_CAPTAIN_CHECKED_ROLES).
        b. `splunk show kvstore-status --verbose -auth "<user>:<password>"` - this
           search head's own local KV store status.
      `-auth`, not `-u` - confirmed live (2026-09-16, see TODO.md): `-u` silently
@@ -70,6 +72,13 @@ from auto_patchinator.term import green, red, yellow
 # clusters in this environment (see DOCUMENTATION.md) - captain status is checked
 # once per role present in the plan, not just once overall.
 _SEARCH_HEAD_ROLES = (NodeRole.SEARCH_HEAD_STRETCHED, NodeRole.SEARCH_HEAD_SIMPLE)
+
+# Captain/election state is only checked for the stretched cluster: this tool
+# transfers/reverts ITS captain during a wave, so a static captain there is a red flag.
+# The simple (MSO) cluster's captain is never touched and whether it is static or
+# dynamic doesn't matter (operator, 2026-11-17), so there is nothing to check; its KV
+# store is still checked.
+_CAPTAIN_CHECKED_ROLES = (NodeRole.SEARCH_HEAD_STRETCHED,)
 
 
 def plan_hostnames(run_plan: list[RunStepPlan]) -> list[str]:
@@ -162,9 +171,10 @@ def run_pretest(
         else:
             for role, sh_hosts in by_role.items():
                 print(f"\n  -- {role.value} ({len(sh_hosts)} host(s)) --")
-                all_ok &= _check_captain(
-                    sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
-                )
+                if role in _CAPTAIN_CHECKED_ROLES:
+                    all_ok &= _check_captain(
+                        sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
+                    )
                 all_ok &= _check_kvstore(
                     sh_hosts[0], inventory, credentials, gateway_host, gateway_port, splunk_api_credentials
                 )
