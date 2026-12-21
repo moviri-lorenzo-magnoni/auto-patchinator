@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from auto_patchinator.errors import UserFacingError
+
 DEFAULT_STREAMSETS_PIPELINES_PATH = "inventory/streamsets_pipelines.yaml"
 
 
@@ -21,7 +23,7 @@ def load_streamsets_pipelines(
     top-level 'pipelines' list (each entry: {label: ..., id: ...})."""
     path = Path(path)
     if not path.exists():
-        raise SystemExit(
+        raise UserFacingError(
             f"StreamSets pipeline registry not found: {path}. This is required for "
             "prdmilbbspkfw02's automated pipeline stop/start - see "
             "inventory/streamsets_pipelines.yaml (create it if missing)."

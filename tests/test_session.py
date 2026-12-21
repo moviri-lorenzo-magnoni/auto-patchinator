@@ -115,3 +115,18 @@ def test_skipped_and_done_count_as_complete_for_resume(tmp_path, plan_xlsx, inve
             action_state.status = ActionStatus.SKIPPED
     store.save(state, tmp_path)
     assert store.find_incomplete_run(tmp_path) is None
+
+
+def test_run_started_says_whether_the_run_resumed_and_what_it_already_did(tmp_path, plan_xlsx, inventory):
+    from auto_patchinator.runner.operator import RunStarted
+
+    options = _options(tmp_path)
+    first = FakeOperator(manual=[ManualAnswer.QUIT])  # stop at the first manual step
+    RunSession(_prep(plan_xlsx, inventory), options, first).run()
+    fresh = first.of(RunStarted)[0]
+    assert fresh.resumed is False and fresh.dry_run is True and fresh.finished == ()
+
+    second = FakeOperator(resume=True)
+    RunSession(_prep(plan_xlsx, inventory), options, second).run()
+    resumed = second.of(RunStarted)[0]
+    assert resumed.resumed is True and resumed.run_id == fresh.run_id

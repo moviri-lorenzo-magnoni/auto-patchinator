@@ -6,6 +6,7 @@ from auto_patchinator.config.streamsets_pipelines import (
     DEFAULT_STREAMSETS_PIPELINES_PATH,
     load_streamsets_pipelines,
 )
+from auto_patchinator.errors import UserFacingError
 
 
 def test_loads_the_real_inventory_file():
@@ -32,7 +33,7 @@ def test_loads_labels_and_ids_in_file_order(tmp_path):
 
 
 def test_missing_file_raises_actionable_error(tmp_path):
-    with pytest.raises(SystemExit, match="not found"):
+    with pytest.raises(UserFacingError, match="not found"):
         load_streamsets_pipelines(tmp_path / "nope.yaml")
 
 

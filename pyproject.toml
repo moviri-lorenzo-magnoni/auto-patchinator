@@ -1,17 +1,19 @@
 [project]
 name = "auto-patchinator"
-version = "0.1.0"
-description = "Reads the monthly Splunk patch-wave Excel plan and walks the Splunk BB team through stop/disable/enable/start for each in-scope node."
+version = "0.2.0"
+description = "Runs the Splunk BB team's part of the monthly patch wave (stop/disable/enable/start per node) from the Excel plan, from a terminal or a local browser GUI."
 requires-python = ">=3.10"
 dependencies = [
     "openpyxl>=3.1",
     "PyYAML>=6.0",
     "paramiko>=3.4",
     "python-dotenv>=1.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 auto-patchinator = "auto_patchinator.cli:main"
@@ -25,3 +27,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["auto_patchinator*"]
+
+[tool.setuptools.package-data]
+"auto_patchinator.ui.web" = ["static/*"]

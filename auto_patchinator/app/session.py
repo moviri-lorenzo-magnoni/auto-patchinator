@@ -29,9 +29,9 @@ from auto_patchinator.plan.wave_mapping import HOST_SHEET_NAME
 from auto_patchinator.preflight import run_pretest
 from auto_patchinator.reports.report import write_report
 from auto_patchinator.runner.engine import ConnectionFactory, RunEngine
-from auto_patchinator.runner.operator import Message, Operator, RunFinished
+from auto_patchinator.runner.operator import Message, Operator, RunFinished, RunStarted
 from auto_patchinator.state import store
-from auto_patchinator.state.models import RunState
+from auto_patchinator.state.models import POST_GROUP_SCOPE, PRE_GROUP_SCOPE, ActionStatus, RunState
 
 _log = logging.getLogger(__name__)
 
@@ -129,12 +129,13 @@ class RunSession:
             self._say("Aborted, nothing was done.")
             return self._finish(SessionResult("aborted"))
 
-        state = self._choose_state()
+        state, resumed = self._choose_state()
         store.save(state, options.state_dir)
         store.prune_other_states(options.state_dir, state.run_id)
 
         log_path = setup_run_logging(options.logs_dir, state.run_id)
         self._say(f"Logging to {log_path}")
+        self._operator.event(RunStarted(state.run_id, resumed, options.dry_run, _finished_actions(state)))
         _log.info(
             "run %s | mode=%s | max_parallel_hosts=%s | excel=%s | host_sheet=%s | team_filter=%s | pas_gateway=%s:%s",
             state.run_id, "dry-run" if options.dry_run else "LIVE", options.max_parallel_hosts, prep.excel,
@@ -178,7 +179,8 @@ class RunSession:
         self._operator.event(RunFinished(result.outcome, result.run_id, result.report_path))
         return result
 
-    def _choose_state(self) -> RunState:
+    def _choose_state(self) -> tuple[RunState, bool]:
+        """(state, resumed)."""
         options, prep = self._options, self._prep
         resumable = store.find_incomplete_run(options.state_dir)
         if resumable is not None:
@@ -191,6 +193,19 @@ class RunSession:
                     "warning",
                 )
             elif self._operator.choose_resume(existing.run_id, existing.updated_at):
-                return existing
+                return existing, True
         run_id = f"{Path(prep.excel).stem}-{datetime.now():%Y%m%dT%H%M%S}"
-        return store.build_initial_state(run_id, prep.excel, HOST_SHEET_NAME, prep.run_plan)
+        return store.build_initial_state(run_id, prep.excel, HOST_SHEET_NAME, prep.run_plan), False
+
+
+def _finished_actions(state: RunState) -> tuple[tuple[int, str, int, str], ...]:
+    """Every action already SUCCESS or SKIPPED in `state`, as (step, scope, index, status)."""
+    done = []
+    for excel_step, step_state in state.steps.items():
+        scoped = [(PRE_GROUP_SCOPE, step_state.pre_group), *step_state.per_host.items(),
+                  (POST_GROUP_SCOPE, step_state.post_group)]
+        for scope, action_states in scoped:
+            for index, action_state in enumerate(action_states):
+                if action_state.status in (ActionStatus.SUCCESS, ActionStatus.SKIPPED):
+                    done.append((int(excel_step), scope, index, action_state.status.value))
+    return tuple(done)

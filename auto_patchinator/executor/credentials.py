@@ -177,6 +177,10 @@ def save_env_values(values: dict[str, str], env_path: str | Path = ".env") -> No
     unknown = set(values) - set(ENV_CREDENTIAL_FIELDS)
     if unknown:
         raise ValueError(f"not a credential field: {', '.join(sorted(unknown))}")
+    broken = sorted(k for k, v in values.items() if any(c in v for c in "\r\n\0"))
+    if broken:
+        # A line break would end the KEY=value line and smuggle another one into .env.
+        raise ValueError(f"a value cannot contain a line break: {', '.join(broken)}")
     if not values:
         return
     write_env_values(Path(env_path), values)

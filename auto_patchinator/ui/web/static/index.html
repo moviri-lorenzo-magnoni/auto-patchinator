@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ap-token" content="{{TOKEN}}">
+<title>auto-patchinator</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-mode="dry">
+<header class="bar">
+  <div class="brand">auto-patchinator <span class="version">{{VERSION}}</span></div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-run" aria-controls="panel-run" aria-selected="true">Patch wave</button>
+    <button role="tab" id="tab-health" aria-controls="panel-health" aria-selected="false" tabindex="-1">Health check</button>
+    <button role="tab" id="tab-connectivity" aria-controls="panel-connectivity" aria-selected="false" tabindex="-1">Connectivity</button>
+    <button role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+  </nav>
+  <div class="mode-lamp" id="mode-lamp" aria-live="polite">Dry run</div>
+</header>
+
+<div class="activity-strip" id="activity-strip" hidden></div>
+
+<main>
+  <!-- Patch wave ----------------------------------------------------------- -->
+  <section class="panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+    <div id="run-setup">
+      <h1>Run a patch wave</h1>
+      <p class="lede">Pick the month's plan, check what it resolves to, then start it. The run pauses only for manual steps, the KV store question and failures.</p>
+
+      <div class="setup-grid">
+        <div class="field">
+          <label for="plan-select">Wave plan</label>
+          <div class="row">
+            <select id="plan-select"></select>
+            <label class="button secondary file-button">Upload .xlsx<input type="file" id="plan-upload" accept=".xlsx"></label>
+          </div>
+          <p class="help" id="plan-help">Plans are read from the <code>plans/</code> folder. You can also drop an .xlsx file anywhere on this page.</p>
+        </div>
+
+        <fieldset class="field">
+          <legend>Mode</legend>
+          <div class="segmented">
+            <label><input type="radio" name="mode" value="dry" checked><span>Dry run<small>simulated, nothing touches a host</small></span></label>
+            <label class="live"><input type="radio" name="mode" value="live"><span>LIVE<small>runs on the production nodes</small></span></label>
+          </div>
+        </fieldset>
+
+        <div class="field narrow">
+          <label for="parallel">Hosts at once</label>
+          <input type="number" id="parallel" min="1" max="25" value="3">
+          <p class="help">Within a step. 1 works through the hosts one by one.</p>
+        </div>
+
+        <details class="field wide">
+          <summary>Team filter</summary>
+          <label for="team-filter" class="sr-only">Team filter</label>
+          <input type="text" id="team-filter">
+          <p class="help">Rows of the plan whose Gruppo_referente matches one of these (comma separated, case ignored).</p>
+        </details>
+      </div>
+
+      <div class="row actions">
+        <button class="button" id="resolve">Resolve plan</button>
+        <span class="inline-status" id="resolve-status" role="status"></span>
+      </div>
+      <div id="setup-error"></div>
+
+      <div id="preview" hidden>
+        <div id="preview-notes"></div>
+        <h2 id="preview-title"></h2>
+        <ol class="track preview" id="preview-steps"></ol>
+        <div class="start-box" id="start-box">
+          <div id="start-live-confirm" class="row" hidden>
+            <label for="live-confirm">Type LIVE to confirm</label>
+            <input type="text" id="live-confirm" autocomplete="off" spellcheck="false" size="8">
+          </div>
+          <button class="button go" id="start">Start dry run</button>
+          <span class="inline-status" id="start-status" role="status"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="run-live" hidden>
+      <div class="run-head">
+        <div>
+          <h1 id="run-title"></h1>
+          <p class="lede" id="run-sub"></p>
+        </div>
+        <div class="row">
+          <button class="button danger" id="stop">Stop after the current actions</button>
+          <button class="button secondary" id="new-run" hidden>Set up another run</button>
+        </div>
+      </div>
+      <div id="run-outcome"></div>
+      <div id="questions" class="questions" aria-live="assertive"></div>
+      <div id="pretest"></div>
+      <div class="run-body">
+        <nav class="rail" aria-label="Steps of the wave">
+          <div class="rail-head">
+            <span id="rail-count"></span>
+            <button class="link" id="follow" hidden>Follow the current step</button>
+          </div>
+          <ol class="track" id="rail"></ol>
+        </nav>
+        <section class="step-view" id="step-view" aria-live="polite"></section>
+      </div>
+      <details class="log" open>
+        <summary>Log</summary>
+        <ol id="run-log" class="log-lines"></ol>
+      </details>
+      <div id="run-report"></div>
+    </div>
+  </section>
+
+  <!-- Health check --------------------------------------------------------- -->
+  <section class="panel" id="panel-health" role="tabpanel" aria-labelledby="tab-health" hidden>
+    <h1>Health check</h1>
+    <p class="lede">Read-only: cluster membership, captain and election, scheduling, KV store sync, search and replication factor. Writes a report to <code>reports/</code>.</p>
+    <div class="setup-grid">
+      <div class="field">
+        <label for="hc-group">Check</label>
+        <select id="hc-group">
+          <option value="full">Everything</option>
+          <option value="search-heads">Search heads</option>
+          <option value="forwarders">Forwarders</option>
+          <option value="indexers">Indexers</option>
+        </select>
+      </div>
+      <div class="field narrow">
+        <label for="hc-parallel">Hosts at once</label>
+        <input type="number" id="hc-parallel" min="1" max="25" value="3">
+      </div>
+    </div>
+    <div class="row actions">
+      <button class="button" id="hc-start">Run health check</button>
+      <span class="inline-status" id="hc-status" role="status"></span>
+    </div>
+    <div id="hc-results"></div>
+    <div id="hc-report"></div>
+  </section>
+
+  <!-- Connectivity --------------------------------------------------------- -->
+  <section class="panel" id="panel-connectivity" role="tabpanel" aria-labelledby="tab-connectivity" hidden>
+    <h1>Connectivity</h1>
+    <p class="lede">Logs in to each host through the PAS gateway and checks that the switch to the chosen user works. Read-only.</p>
+    <div class="setup-grid">
+      <fieldset class="field">
+        <legend>Log in as</legend>
+        <div class="segmented">
+          <label><input type="radio" name="identity" value="splunk" checked><span>splunk</span></label>
+          <label><input type="radio" name="identity" value="root"><span>root<small>granted per request</small></span></label>
+          <label><input type="radio" name="identity" value="all"><span>both</span></label>
+        </div>
+      </fieldset>
+      <div class="field narrow">
+        <label for="cc-parallel">Hosts at once</label>
+        <input type="number" id="cc-parallel" min="1" max="25" value="1">
+      </div>
+      <fieldset class="field wide">
+        <legend>Hosts</legend>
+        <label class="check"><input type="checkbox" id="cc-all" checked> Every host in the inventory</label>
+        <div id="cc-hosts" class="host-picker" hidden></div>
+      </fieldset>
+    </div>
+    <div class="row actions">
+      <button class="button" id="cc-start">Check connectivity</button>
+      <span class="inline-status" id="cc-status" role="status"></span>
+    </div>
+    <div id="cc-results"></div>
+  </section>
+
+  <!-- Settings ------------------------------------------------------------- -->
+  <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <h1>Settings</h1>
+    <p class="lede" id="settings-lede">The logins the tool uses, kept in this project's <code>.env</code> file. Saved passwords are never shown here: leave a field blank to keep what is saved.</p>
+    <form id="settings-form" autocomplete="off">
+      <div id="settings-fields" class="settings"></div>
+      <div class="row actions">
+        <button class="button" type="submit">Save to .env</button>
+        <span class="inline-status" id="settings-status" role="status"></span>
+      </div>
+    </form>
+  </section>
+</main>
+
+<div class="drop-hint" id="drop-hint" hidden>Drop the .xlsx plan to upload it</div>
+</body>
+</html>

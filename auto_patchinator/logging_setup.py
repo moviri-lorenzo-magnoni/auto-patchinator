@@ -50,7 +50,12 @@ def setup_run_logging(logs_dir: str | Path, run_id: str) -> Path:
 
     logger = logging.getLogger(ROOT_LOGGER_NAME)
     logger.setLevel(logging.DEBUG)
-    # Avoid duplicate handlers if called twice in one process.
+    # One log file at a time: detach the previous one (the pretest's before the run's,
+    # or the last activity's in a long-lived GUI process), keep it if it is this one.
+    for h in list(logger.handlers):
+        if isinstance(h, logging.FileHandler) and Path(h.baseFilename) != path.resolve():
+            logger.removeHandler(h)
+            h.close()
     if not any(
         isinstance(h, logging.FileHandler) and Path(h.baseFilename) == path.resolve()
         for h in logger.handlers

@@ -162,6 +162,18 @@ class CheckLine(Event):
 
 
 @dataclass(frozen=True)
+class RunStarted(Event):
+    """The run's state is chosen: a fresh run, or a resumed one. finished: the actions a
+    resumed run already has behind it, as (step, scope, index, status) - the engine
+    skips them without events, so a GUI needs this to show them as done."""
+    type: ClassVar[str] = "run_started"
+    run_id: str
+    resumed: bool
+    dry_run: bool
+    finished: tuple[tuple[int, str, int, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class RunFinished(Event):
     """outcome: complete | stopped | aborted."""
     type: ClassVar[str] = "run_finished"

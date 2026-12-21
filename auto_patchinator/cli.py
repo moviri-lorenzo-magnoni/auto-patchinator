@@ -1,8 +1,9 @@
-"""Command line: `auto-patchinator run | check-connectivity | health-check`.
+"""Command line: `auto-patchinator run | check-connectivity | health-check | gui`.
 
 A thin layer: it parses options, asks the console questions that come before a run
 (missing .env fields, the PAS login, which wave Excel) and hands over to the shared
-services in app/ with a TerminalOperator. The GUI drives the very same services.
+services in app/ with a TerminalOperator. `gui` serves the browser front end
+(ui/web/server.py), which drives the very same services.
 """
 from __future__ import annotations
 
@@ -98,6 +99,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     hc_parser.add_argument("--reports-dir", default="reports")
     hc_parser.add_argument("--max-parallel-hosts", type=_positive_int, default=3, metavar="N", help=parallel_help)
 
+    gui_parser = subparsers.add_parser(
+        "gui",
+        help="Open the browser GUI: run a wave, the checks and the settings from a page "
+             "(served on 127.0.0.1 only)",
+    )
+    gui_parser.add_argument("--port", type=_positive_int, default=8765,
+                            help="Port on 127.0.0.1 (default: %(default)s; a free one if it is taken)")
+    gui_parser.add_argument("--no-browser", action="store_true", help="Only print the link, do not open a browser")
+    gui_parser.add_argument("--inventory", default=None, help=inventory_help)
+    gui_parser.add_argument("--state-dir", default="state")
+    gui_parser.add_argument("--reports-dir", default="reports")
+    gui_parser.add_argument("--logs-dir", default="logs")
+
     return parser
 
 
@@ -172,9 +186,23 @@ def cmd_health_check(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_gui(args: argparse.Namespace) -> None:
+    from auto_patchinator.ui.web.server import serve  # the web stack loads only for the GUI
+
+    serve(
+        port=args.port, open_browser=not args.no_browser, inventory_path=args.inventory,
+        state_dir=args.state_dir, reports_dir=args.reports_dir, logs_dir=args.logs_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     args = _build_arg_parser().parse_args(argv)
-    commands = {"run": cmd_run, "check-connectivity": cmd_check_connectivity, "health-check": cmd_health_check}
+    commands = {
+        "run": cmd_run,
+        "check-connectivity": cmd_check_connectivity,
+        "health-check": cmd_health_check,
+        "gui": cmd_gui,
+    }
     try:
         commands[args.command](args)
     except UserFacingError as exc:

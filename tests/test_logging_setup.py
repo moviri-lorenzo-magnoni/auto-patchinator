@@ -60,3 +60,23 @@ def test_setup_run_logging_reuses_same_file_for_same_run_id(tmp_path):
         assert "first" in content and "second" in content
     finally:
         _reset_logger()
+
+
+def test_setup_run_logging_writes_to_one_file_at_a_time(tmp_path):
+    import logging
+
+    from auto_patchinator.logging_setup import ROOT_LOGGER_NAME, setup_run_logging
+
+    logger = logging.getLogger(ROOT_LOGGER_NAME)
+    try:
+        first = setup_run_logging(tmp_path, "pretest-1")
+        second = setup_run_logging(tmp_path, "run-1")
+        logger.info("only in the run log")
+        files = [h.baseFilename for h in logger.handlers if isinstance(h, logging.FileHandler)]
+        assert files == [str(second.resolve())]
+        assert "only in the run log" not in first.read_text()
+        assert "only in the run log" in second.read_text()
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
