@@ -302,12 +302,12 @@ input:focus, select:focus { border-color: var(--dry); }
 .station[data-state="failed"] .lamp { background: var(--stop); border-color: var(--stop); }
 .station[data-state="stopped"] .lamp { background: var(--skip); border-color: var(--skip); }
 .station-head { display: flex; gap: var(--s3); align-items: baseline; }
-.station-num { font: 600 20px var(--font-sign); min-width: 2.2em; font-variant-numeric: tabular-nums; }
-.station-verb { font: 500 13px var(--font-sign); padding: 0 6px; border-radius: 2px; border: 1px solid currentColor; }
+.station-num { font: 600 20px var(--font-sign); min-width: 44px; font-variant-numeric: tabular-nums; }
+.station-verb { font: 500 13px var(--font-sign); min-width: 48px; text-align: center; padding: 0 6px; border-radius: 2px; border: 1px solid currentColor; }
 .station-verb.stop { color: var(--stop); }
 .station-verb.start { color: var(--go); }
 .station-label { color: var(--ink); }
-.station-hosts { display: block; color: var(--ink-2); font-size: 13px; padding-left: calc(2.2em + var(--s3)); }
+.station-hosts { display: block; color: var(--ink-2); font-size: 13px; padding-left: 56px; }
 
 /* preview: each station opens into its actions */
 .track.preview .station { padding-bottom: var(--s3); }
@@ -343,7 +343,7 @@ input:focus, select:focus { border-color: var(--dry); }
 .rail .station { cursor: pointer; }
 .rail .station:hover { background: var(--hover); }
 .rail .station[aria-current="step"] { background: var(--panel); outline: 1px solid var(--rule); }
-.rail .station-label { font-size: 14px; display: block; padding-left: calc(2.2em + var(--s3)); }
+.rail .station-label { font-size: 14px; }
 
 .step-view h2 { margin-top: 0; font-size: 20px; }
 .step-view .next { color: var(--ink-2); font-size: 14px; margin-top: var(--s1); }

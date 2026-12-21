@@ -163,6 +163,7 @@ def test_prepare_resolves_the_plan_and_refuses_unknown_paths(client):
     prep = response.json()
     assert [s["step"] for s in prep["steps"]] == [2, 4, 5, 7]
     assert prep["steps"][0]["hosts"] == ["prdmilbbspkfw01"]
+    assert prep["steps"][0]["host_categories"] == ["MI FW"]
     assert prep["resumable"] is None
     assert prep["credentials"]["pas"] is False
 

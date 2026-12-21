@@ -4,7 +4,7 @@ import pytest
 
 from auto_patchinator.actions.sequences import manual_todo
 from auto_patchinator.actions.types import Identity
-from auto_patchinator.app.wave import WaveError, describe_plan, prepare_wave
+from auto_patchinator.app.wave import WaveError, describe_plan, host_categories, prepare_wave
 from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.runner.engine import is_forced_manual
 from tests.conftest import PLAN_HEADER, write_workbook
@@ -81,3 +81,22 @@ def test_describe_plan_lists_every_action_with_scope_index_and_manual_flags(plan
     send_mail = stop["actions"][-1]
     assert send_mail["manual"] is True and send_mail["forced_manual"] is False
     assert all(a["description"] for a in stop["actions"])
+
+
+def test_host_categories_name_site_and_role_in_order_of_appearance():
+    from auto_patchinator.actions.sequences import NodeRole
+    from auto_patchinator.config.inventory import Host, Inventory
+
+    hosts = [
+        Host("prdmilbbspksh01", NodeRole.SEARCH_HEAD_STRETCHED, "milano"),
+        Host("prdmilbbspksh02", NodeRole.SEARCH_HEAD_STRETCHED, "milano"),
+        Host("prdrmlbbspkdp01", NodeRole.DEPLOYER, "roma"),
+        Host("prdmilbbmsosh01", NodeRole.SEARCH_HEAD_SIMPLE, "milano"),
+        Host("prdrmlbbspkix01", NodeRole.INDEXER, "roma"),
+        Host("prdrmlbbspkix02", NodeRole.INDEXER, "roma"),
+    ]
+    inventory = Inventory(hosts={h.hostname: h for h in hosts})
+    order = ["prdrmlbbspkdp01", "prdmilbbspksh01", "prdrmlbbspkix01", "prdmilbbspksh02",
+             "prdmilbbmsosh01", "prdrmlbbspkix02", "unknownhost"]
+    assert host_categories(order, inventory) == ["RM DP", "MI SHs (2)", "RM IXs (2)", "MI MSO SH", "unknownhost"]
+    assert host_categories([], inventory) == []

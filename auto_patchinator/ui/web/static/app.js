@@ -465,7 +465,7 @@
       },
       h("span", { class: "lamp", "aria-hidden": "true" }),
       stationHead(st),
-      h("span", { class: "station-hosts", text: hostSummary(st) }),
+      h("span", { class: "station-hosts", text: hostSummary(st), title: st.hosts.join("\n") || null }),
       );
       return li;
     }));
@@ -475,8 +475,10 @@
     }
   }
 
+  // "MI SHs (5), RM DP": the step's hosts by site and role; the names are in the tooltip.
   function hostSummary(st) {
     if (!st.hosts.length) return "no hosts";
+    if (st.host_categories && st.host_categories.length) return st.host_categories.join(", ");
     return st.hosts.length <= 3 ? st.hosts.join(", ") : `${st.hosts.length} hosts`;
   }
 
@@ -731,7 +733,7 @@
       h("span", { class: "lamp", "aria-hidden": "true" }),
       h("details", null,
         h("summary", null, stationHead(st), h("span", { class: "station-hosts", text: st.label })),
-        h("p", { class: "station-hosts", text: st.hosts.length ? `Hosts: ${st.hosts.join(", ")}` : "No hosts" }),
+        h("p", { class: "station-hosts", text: st.hosts.length ? `${hostSummary(st)}: ${st.hosts.join(", ")}` : "No hosts" }),
         st.external_dependencies.length
           ? h("p", { class: "station-hosts", text: `Waits for other teams' steps: ${st.external_dependencies.join(", ")}` })
           : null,

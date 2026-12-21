@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from auto_patchinator.actions.sequences import ACTION_DESCRIPTIONS
+from auto_patchinator.actions.sequences import ACTION_DESCRIPTIONS, NodeRole
 from auto_patchinator.actions.types import ActionKind
 from auto_patchinator.config.inventory import Inventory
 from auto_patchinator.config.streamsets_pipelines import load_streamsets_pipelines
@@ -92,6 +92,37 @@ def prepare_wave(
     return WavePrep(excel=excel, inventory=inventory, team_filter=team_filter, run_plan=run_plan, warnings=warnings)
 
 
+# Short names for a step's hosts in the GUI, e.g. "MI SHs (5)" or "RM DP".
+_SITE_SHORT = {"milano": "MI", "roma": "RM"}
+_ROLE_SHORT = {
+    NodeRole.SEARCH_HEAD_STRETCHED: ("SH", "SHs"),
+    NodeRole.SEARCH_HEAD_SIMPLE: ("MSO SH", "MSO SHs"),
+    NodeRole.INDEXER: ("IX", "IXs"),
+    NodeRole.DEPLOYER: ("DP", "DPs"),
+    NodeRole.FORWARDER: ("FW", "FWs"),
+}
+
+
+def host_categories(hostnames, inventory: Inventory) -> list[str]:
+    """The hosts as site + role categories, in order of first appearance: ["MI SHs (5)",
+    "RM DP"]. A host missing from the inventory is listed by name."""
+    counts: dict[str, list] = {}
+    for hostname in hostnames:
+        host = inventory.hosts.get(hostname)
+        if host is None:
+            counts.setdefault(hostname, [None, None, 1])
+            continue
+        site = _SITE_SHORT.get(host.site, host.site[:2].upper())
+        singular, plural = _ROLE_SHORT.get(host.role, (host.role.value, host.role.value))
+        key = f"{site} {singular}"
+        entry = counts.setdefault(key, [site, plural, 0])
+        entry[2] += 1
+    out = []
+    for key, (site, plural, n) in counts.items():
+        out.append(key if site is None or n == 1 else f"{site} {plural} ({n})")
+    return out
+
+
 def describe_plan(
     run_plan: list[RunStepPlan],
     inventory: Inventory,
@@ -129,6 +160,7 @@ def describe_plan(
             "label": step_plan.label,
             "groups": list(step_plan.groups),
             "hosts": list(step_plan.hostnames),
+            "host_categories": host_categories(step_plan.hostnames, inventory),
             "external_dependencies": list(step_plan.external_dependencies),
             "actions": actions,
         })
