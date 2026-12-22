@@ -489,17 +489,62 @@ GROUPS: tuple[tuple[str, str, tuple[tuple[str, object], ...]], ...] = (
 )
 
 
+# The rows each check is expected to report, known before it runs (from the inventory),
+# so the GUI can list them at once. (scopes, exact): exact means the check reports these
+# very scopes, so after a stop the ones it did not reach are listed as not checked. The
+# indexer rows are not exact: the peers come from the cluster manager's answer. A check
+# missing here gets one row, "-".
+def _stretched(ctx: CheckContext) -> list[str]:
+    return _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_STRETCHED)
+
+
+def _simple(ctx: CheckContext) -> list[str]:
+    return _hostnames_by_role(ctx, NodeRole.SEARCH_HEAD_SIMPLE)
+
+
+_PLANNED_SCOPES = {
+    (GROUP_SEARCH_HEADS, "cluster_membership"): (lambda ctx: _stretched(ctx) + _simple(ctx), True),
+    (GROUP_SEARCH_HEADS, "captain_and_election"): (lambda ctx: ["stretched cluster"] if _stretched(ctx) else [], True),
+    (GROUP_SEARCH_HEADS, "scheduling"): (_stretched, True),
+    (GROUP_SEARCH_HEADS, "kvstore_sync"): (
+        lambda ctx: [label for label, hosts in (("stretched cluster", _stretched(ctx)), ("simple cluster", _simple(ctx)))
+                     if hosts], True),
+    (GROUP_FORWARDERS, "up"): (lambda ctx: _hostnames_by_role(ctx, NodeRole.FORWARDER), True),
+    (GROUP_INDEXERS, "cluster_membership"): (lambda ctx: _hostnames_by_role(ctx, NodeRole.INDEXER), False),
+    (GROUP_INDEXERS, "search_replication_factor"): (lambda ctx: ["replication factor", "search factor"], False),
+}
+
+
+def planned_scopes(ctx: CheckContext, group: str, check: str) -> tuple[list[str], bool]:
+    """(the scopes the check is expected to report, whether exactly those)."""
+    fn, exact = _PLANNED_SCOPES.get((group, check), (lambda ctx: ["-"], False))
+    return fn(ctx), exact
+
+
 def run_group_checks(
     ctx: CheckContext, group_checks: tuple[tuple[str, object], ...], group: str = "",
+    on_start=None, on_done=None,
 ) -> list[CheckResult]:
     """Runs every (name, fn) in group_checks and flattens the results - the one
     generic driver every group/check goes through, so a new check never needs its
     own wiring beyond the registry entry above. After a stop (ctx.stopped()) the
-    checks not started yet are listed as not run (passed=None)."""
+    checks not started yet are listed as not run (passed=None), one row per planned
+    scope, and the planned hosts a check in flight did not reach as not checked.
+    on_start(name) and on_done(name, results), if given, bracket each check."""
     results: list[CheckResult] = []
     for name, fn in group_checks:
+        planned, exact = planned_scopes(ctx, group, name)
         if ctx.stopped():
-            results.append(CheckResult(group, name, "-", None, "not run: stopped"))
-            continue
-        results += fn(ctx)
+            check_results = [CheckResult(group, name, scope, None, "not run: stopped") for scope in planned or ["-"]]
+        else:
+            if on_start:
+                on_start(name)
+            check_results = list(fn(ctx))
+            if ctx.stopped() and exact:
+                seen = {r.scope for r in check_results}
+                check_results += [CheckResult(group, name, scope, None, "not checked: stopped")
+                                  for scope in planned if scope not in seen]
+        if on_done:
+            on_done(name, check_results)
+        results += check_results
     return results

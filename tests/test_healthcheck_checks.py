@@ -633,3 +633,89 @@ def test_a_stopped_health_check_writes_a_report_named_stopped(inventory, tmp_pat
     assert results and all(r.passed is None and r.detail == "not run: stopped" for r in results)
     assert report.name.endswith("-stopped.md")
     assert any("Stopped" in getattr(e, "text", "") for e in events)
+
+
+# ---------------------------------------------------------------------------
+# Planned rows (the GUI lists them before the checks run) and per-check progress
+# ---------------------------------------------------------------------------
+
+def test_planned_scopes_come_from_the_inventory(inventory):
+    ctx = _ctx(inventory)
+    assert hc.planned_scopes(ctx, hc.GROUP_SEARCH_HEADS, "cluster_membership") == (
+        ["shx01", "shx02", "shs01"], True)
+    assert hc.planned_scopes(ctx, hc.GROUP_SEARCH_HEADS, "scheduling")[0] == ["shx01", "shx02"]
+    assert hc.planned_scopes(ctx, hc.GROUP_SEARCH_HEADS, "kvstore_sync")[0] == ["stretched cluster", "simple cluster"]
+    assert hc.planned_scopes(ctx, hc.GROUP_FORWARDERS, "up")[0] == ["fw01"]
+    # the peers come from the cluster manager's answer: a guess, never filled in after a stop
+    assert hc.planned_scopes(ctx, hc.GROUP_INDEXERS, "cluster_membership") == (["ix01", "ix02"], False)
+    assert hc.planned_scopes(ctx, "g", "unknown") == (["-"], False)
+    for key, _label, checks in hc.GROUPS:
+        for name, _fn in checks:
+            assert (key, name) in hc._PLANNED_SCOPES, f"{key}/{name} has no planned rows"
+
+
+def test_run_group_checks_brackets_each_check_with_on_start_and_on_done(inventory):
+    calls = []
+
+    def fn_a(ctx):
+        calls.append("run a")
+        return [hc.CheckResult("g", "a", "scope-a", True, "ok")]
+
+    hc.run_group_checks(_ctx(inventory), (("a", fn_a),), "g",
+                        on_start=lambda name: calls.append(f"start {name}"),
+                        on_done=lambda name, results: calls.append(f"done {name} {len(results)}"))
+    assert calls == ["start a", "run a", "done a 1"]
+
+
+def test_after_a_stop_the_planned_hosts_not_reached_are_listed(inventory):
+    import dataclasses
+    import threading
+
+    stop = threading.Event()
+    ctx = dataclasses.replace(_ctx(inventory), stop=stop)
+
+    def membership(ctx):  # shx01 answered, then the operator pressed Stop
+        stop.set()
+        return [hc.CheckResult(hc.GROUP_SEARCH_HEADS, "cluster_membership", "shx01", True, "up")]
+
+    results = hc.run_group_checks(
+        ctx, (("cluster_membership", membership), ("scheduling", lambda ctx: [])), hc.GROUP_SEARCH_HEADS)
+    assert [(r.check, r.scope, r.passed, r.detail) for r in results] == [
+        ("cluster_membership", "shx01", True, "up"),
+        ("cluster_membership", "shx02", None, "not checked: stopped"),
+        ("cluster_membership", "shs01", None, "not checked: stopped"),
+        ("scheduling", "shx01", None, "not run: stopped"),
+        ("scheduling", "shx02", None, "not run: stopped"),
+    ]
+
+
+def test_run_health_check_lists_every_row_first_then_reports_each_check_as_it_ends(inventory, tmp_path, monkeypatch):
+    from auto_patchinator.app.checks import run_health_check
+    from auto_patchinator.executor.credentials import Credentials
+    from auto_patchinator.runner.operator import CheckLine, CheckPlan, CheckProgress
+
+    groups = (
+        (hc.GROUP_FORWARDERS, "Forwarders", (
+            ("up", lambda ctx: [hc.CheckResult(hc.GROUP_FORWARDERS, "up", "fw01", True, "reached")]),)),
+        (hc.GROUP_INDEXERS, "Indexers", (
+            ("cluster_membership", lambda ctx: [
+                hc.CheckResult(hc.GROUP_INDEXERS, "cluster_membership", "ix01", True, "up")]),)),
+    )
+    monkeypatch.setattr(hc, "GROUPS", groups)
+    events = []
+    run_health_check(inventory, Credentials("u", "p"), None, events.append, group="full", reports_dir=str(tmp_path))
+
+    plans = [e for e in events if isinstance(e, CheckPlan)]
+    assert [(p.section, p.rows) for p in plans] == [
+        ("Forwarders", (("fw01", "up"),)),
+        ("Indexers", (("ix01", "cluster_membership"), ("ix02", "cluster_membership"))),
+    ]
+    first_result = next(i for i, e in enumerate(events) if isinstance(e, CheckLine))
+    assert all(events.index(p) < first_result for p in plans), "every row is listed before any result"
+    flow = [(type(e).__name__, getattr(e, "state", ""), getattr(e, "scope", "")) for e in events
+            if isinstance(e, (CheckLine, CheckProgress))]
+    assert flow == [
+        ("CheckProgress", "running", ""), ("CheckLine", "", "fw01"), ("CheckProgress", "done", ""),
+        ("CheckProgress", "running", ""), ("CheckLine", "", "ix01"), ("CheckProgress", "done", ""),
+    ]
+    assert {e.section for e in events if isinstance(e, CheckLine)} == {"Forwarders", "Indexers"}

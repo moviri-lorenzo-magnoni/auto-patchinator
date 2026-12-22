@@ -728,7 +728,9 @@ The services both front ends call:
   same code the pretest uses) and `run_health_check()` (over the `healthcheck/` registry:
   `healthcheck/checks.py:GROUPS` lists each group's checks, one line per check;
   `healthcheck/report.py` writes the report). Both report through `CheckSection`/
-  `CheckLine`/`Message` events, so `check-connectivity`, `health-check` and the GUI tabs
+  `CheckLine`/`Message` events (plus `CheckPlan`/`CheckProgress` for the GUI's live table:
+  every row listed up front, the health check reporting each check as it ends rather than
+  each group), so `check-connectivity`, `health-check` and the GUI tabs
   show the same results. Both only read.
 
 `errors.py` holds `UserFacingError`, the base for errors whose message is written for the
@@ -881,7 +883,9 @@ engine, the session, the pretest and the checks emit them, the front ends render
 | `ActionFinished` (`action_finished`) | An action ends: `status` success / skipped / failed, `via` executed / manual / operator / declined, elapsed time, error and output tail on failure. |
 | `CommandRun` (`command`) | One command an action sent, twice with the same `seq`: when it starts (`running`) and when it ends (`done` with the exit code and the cleaned last 80 lines of output, or `error` when it raised, a failed login included). Carries the attempt and the host it ran on (a captain transfer touches other hosts). The engine wraps every connection it opens (`_RecordingConnection`) and tags commands with the action through a context variable, copied into the captain fan-out's threads. A secret is never in `command` (`$AP_SECRET`) and is masked in the output. The terminal ignores it; the GUI's detail panel shows it. |
 | `CheckSection` (`check_section`) | A block of check results starts (pretest, connectivity, health-check group). |
-| `CheckLine` (`check_line`) | One check result: scope, status (OK / FAIL / SKIP / WARN), label, detail. |
+| `CheckLine` (`check_line`) | One check result: scope, status (OK / FAIL / SKIP / WARN), label, detail, and the `section` of the plan it fills in. |
+| `CheckPlan` (`check_plan`) | Every row a block of checks will report, (scope, label) pairs, sent before anything runs: the GUI lists them at once. The health check's rows come from `healthcheck.planned_scopes` (the inventory); the indexer rows are a guess, replaced by the peers the cluster manager reports. The terminal prints nothing for it. |
+| `CheckProgress` (`check_progress`) | A check (label) or one host (scope) of a block started (`running`: the GUI shows *Checking*) or a check ended (`done`: its rows still empty are dropped). |
 | `RunStarted` (`run_started`) | The run's state is chosen: run id, resumed or fresh, dry run or not, and the actions a resumed run had already finished. |
 | `RunFinished` (`run_finished`) | The session ends: `complete`, `stopped` or `aborted`, with the report path. |
 
@@ -1240,7 +1244,12 @@ pushing `N` higher than 3 on a live wave.
 
 The **Health check** and **Connectivity** tabs run the same checks as `health-check` and
 `check-connectivity` (choose the group, or the identity and the hosts) and show the
-results as a table, plus the health-check report (with the same **Copy** and
+results as a table that lists every row as soon as the check starts (each host and
+identity; each health check's hosts or clusters): a row being checked shows a blinking
+*Checking*, a queued one *Waiting*, and each fills in as its answer comes; the heading counts
+*N of M checked*. A row the check never reached (a stop) reads *Not checked*. The indexer
+rows are the inventory's until the cluster manager answers with its own peer list. Then the
+health-check report (with the same **Copy** and
 **Download** buttons). Connectivity's host picker (untick *Every host in the inventory*)
 has a column per role (search heads, MSO search heads, indexers, forwarders, deployers):
 the box at the top of a column ticks or clears the whole column, and *All of Milano* /

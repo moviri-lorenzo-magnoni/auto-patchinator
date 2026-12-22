@@ -105,6 +105,7 @@ def check_connectivity(
     on_result=None,
     max_workers: int = 1,
     should_stop=None,
+    on_start=None,
 ) -> list[ConnectivityResult]:
     """Try (host, identity) pairs, in order within each host. `on_result`, if given,
     is called with each ConnectivityResult as soon as it's known - lets a caller
@@ -118,10 +119,16 @@ def check_connectivity(
     are serialized regardless of max_workers, so concurrent hosts' printed lines
     never interleave mid-line. `should_stop`, if given, is asked before each host
     and identity: once it returns True nothing new is tried (a stop from the GUI);
-    the checks in flight finish, the rest come back as SKIP."""
+    the checks in flight finish, the rest come back as SKIP. `on_start`, if given, is
+    called with a hostname as its check begins (a host a stop skips is not started)."""
+    def started(hostname: str) -> None:
+        if on_start and not (should_stop is not None and should_stop()):
+            on_start(hostname)
+
     if max_workers <= 1 or len(host_items) <= 1:
         results: list[ConnectivityResult] = []
         for hostname, host in host_items:
+            started(hostname)
             for result in _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory,
                                      should_stop):
                 results.append(result)
@@ -132,6 +139,8 @@ def check_connectivity(
     console_lock = threading.Lock()
 
     def check_one_and_report(hostname: str, host: Host) -> list[ConnectivityResult]:
+        with console_lock:
+            started(hostname)
         host_results = _check_one(hostname, host, identities, credentials, gateway_host, gateway_port, inventory,
                                   should_stop)
         if on_result:

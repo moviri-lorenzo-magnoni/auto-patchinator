@@ -187,6 +187,30 @@ class CheckLine(Event):
     detail: str
     label: str = ""
     raw: str | None = None
+    section: str = ""  # the CheckPlan this result fills in, if it had one
+
+
+@dataclass(frozen=True)
+class CheckPlan(Event):
+    """The rows a block of checks will report, announced before anything runs, so a GUI
+    can list them all at once and fill them in as the results come (a terminal prints
+    nothing for it). rows: (scope, label) pairs. The results may differ from the plan
+    (the indexers are the peers the cluster manager reports, not the inventory's): when a
+    check is done (CheckProgress "done"), its results stand and its unfilled rows go."""
+    type: ClassVar[str] = "check_plan"
+    section: str
+    rows: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class CheckProgress(Event):
+    """A check, or one host of a check, started ("running") or finished ("done").
+    label "": every check of that scope; scope "": every row of that check."""
+    type: ClassVar[str] = "check_progress"
+    section: str
+    state: str
+    label: str = ""
+    scope: str = ""
 
 
 @dataclass(frozen=True)

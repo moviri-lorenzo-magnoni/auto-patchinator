@@ -207,3 +207,52 @@ def test_after_a_stop_no_new_host_is_tried(monkeypatch):
     ]
     assert all(r.status == STATUS_SKIP and r.detail == STOPPED_DETAIL for r in results[1:])
     assert len(results) == 10  # every host and identity is still listed
+
+
+def test_on_start_names_each_host_as_its_check_begins_and_never_a_skipped_one(monkeypatch):
+    outcomes = {"h1": "ok", "h2": "ok", "h3": "ok"}
+    inventory = _inventory(outcomes)
+    monkeypatch.setattr(
+        "auto_patchinator.executor.connectivity.SSHConnection",
+        lambda hostname, identity, role, credentials, **kw: _FakeConnection(hostname, identity, role, outcomes[hostname]),
+    )
+    stop = threading.Event()
+    started, events = [], []
+
+    def on_start(hostname):
+        started.append(hostname)
+        events.append(("start", hostname))
+
+    def on_result(result):
+        events.append(("result", result.hostname))
+        if result.hostname == "h2":
+            stop.set()  # the operator presses Stop while h2 is checked
+
+    host_items = [(h, inventory.get(h)) for h in outcomes]
+    results = check_connectivity(host_items, [Identity.SPLUNK], Credentials("u", "p"), "gw", 22, inventory,
+                                 on_result=on_result, should_stop=stop.is_set, on_start=on_start)
+
+    assert started == ["h1", "h2"], "h3 was skipped by the stop: never shown as checking"
+    assert events.index(("start", "h1")) < events.index(("result", "h1"))
+    assert [r.status for r in results] == [STATUS_OK, STATUS_OK, STATUS_SKIP]
+
+
+def test_run_connectivity_check_lists_every_row_before_checking(monkeypatch):
+    from auto_patchinator.app.checks import run_connectivity_check
+    from auto_patchinator.runner.operator import CheckLine, CheckPlan, CheckProgress
+
+    outcomes = {"h1": "ok", "h2": "fail"}
+    inventory = _inventory(outcomes)
+    monkeypatch.setattr(
+        "auto_patchinator.executor.connectivity.SSHConnection",
+        lambda hostname, identity, role, credentials, **kw: _FakeConnection(hostname, identity, role, outcomes[hostname]),
+    )
+    events = []
+    run_connectivity_check(inventory, Credentials("u", "p"), events.append, identity="all")
+
+    plan = events[0]
+    assert isinstance(plan, CheckPlan)
+    assert plan.rows == (("h1", "splunk"), ("h1", "root"), ("h2", "splunk"), ("h2", "root"))
+    flow = [(type(e).__name__, e.scope) for e in events if isinstance(e, (CheckLine, CheckProgress))]
+    assert flow[0] == ("CheckProgress", "h1") and flow.index(("CheckProgress", "h2")) > flow.index(("CheckLine", "h1"))
+    assert {e.section for e in events if isinstance(e, CheckLine)} == {plan.section}

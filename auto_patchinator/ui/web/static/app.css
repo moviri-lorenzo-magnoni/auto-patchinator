@@ -609,6 +609,13 @@ table.results pre { margin: var(--s1) 0 0; white-space: pre-wrap; font-size: 12p
 .status.FAIL { background: var(--stop-bg); color: var(--stop); }
 .status.SKIP { color: var(--ink-2); border-color: var(--rule); }
 .status.WARN { background: var(--wait-bg); color: var(--wait); }
+/* Planned rows with no result yet: checking now (blue, blinking lamp), queued, or never checked. */
+.status.pending { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; color: var(--ink-2); }
+.status.pending.running { color: var(--dry); background: var(--dry-bg); }
+.status.pending.unchecked { border-color: var(--rule); }
+.status .spin { width: 8px; height: 8px; border-radius: 50%; background: var(--dry); animation: blink 1.2s ease-in-out infinite; }
+table.results tr[data-state="waiting"] td.scope, table.results tr[data-state="waiting"] td:nth-child(2) { color: var(--ink-2); }
+.checks .plan-count { font: 400 14px var(--font-sign); color: var(--ink-2); }
 .checks .msg { margin-top: var(--s2); white-space: pre-wrap; }
 .checks .msg.error { color: var(--stop); }
 .checks .msg.success { color: var(--go); }

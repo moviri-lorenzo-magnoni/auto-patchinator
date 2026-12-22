@@ -16,7 +16,7 @@ from auto_patchinator.executor.connectivity import STATUS_FAIL, STATUS_OK, STATU
 from auto_patchinator.executor.credentials import Credentials, SplunkApiCredentials
 from auto_patchinator.healthcheck import checks as healthcheck
 from auto_patchinator.healthcheck.report import write_report as write_healthcheck_report
-from auto_patchinator.runner.operator import CheckLine, CheckSection, Event, Message
+from auto_patchinator.runner.operator import CheckLine, CheckPlan, CheckProgress, CheckSection, Event, Message
 
 Emit = Callable[[Event], None]
 
@@ -54,15 +54,15 @@ def run_connectivity_check(
             emit(Message(f"host(s) not in the inventory, skipped: {', '.join(unknown)}", "warning"))
         host_items = [(h, inventory.hosts[h]) for h in hosts if h in inventory.hosts]
 
-    emit(CheckSection(
-        f"Connectivity: {len(host_items)} host(s), identity={identity}",
-        scope_width=max((len(h) for h, _ in host_items), default=20),
-    ))
+    section = f"Connectivity: {len(host_items)} host(s), identity={identity}"
+    emit(CheckPlan(section, tuple((h, i.value) for h, _ in host_items for i in identities)))
+    emit(CheckSection(section, scope_width=max((len(h) for h, _ in host_items), default=20)))
     results = check_connectivity(
         host_items, identities, credentials, *inventory.pas_gateway_address(), inventory,
-        on_result=lambda r: emit(CheckLine(r.hostname, r.status, r.detail, label=r.identity.value)),
+        on_result=lambda r: emit(CheckLine(r.hostname, r.status, r.detail, label=r.identity.value, section=section)),
         max_workers=max_parallel_hosts,
         should_stop=stop.is_set if stop is not None else None,
+        on_start=lambda hostname: emit(CheckProgress(section, "running", scope=hostname)),
     )
     if stop is not None and stop.is_set():
         emit(Message("Stopped: the hosts not reached yet were not checked (SKIP)", "warning"))
@@ -108,22 +108,37 @@ def run_health_check(
         stop=stop,
     )
 
+    # Every row each group is expected to report, before anything runs (the GUI lists them at once).
+    plans = {
+        key: [(scope, name) for name, _ in group_checks for scope in healthcheck.planned_scopes(ctx, key, name)[0]]
+        for key, _, group_checks in selected
+    }
+    for key, display_name, group_checks in selected:
+        if group_checks:
+            emit(CheckPlan(display_name, tuple(plans[key])))
+
     all_results: list[healthcheck.CheckResult] = []
     for key, display_name, group_checks in selected:
         if not group_checks:
             emit(CheckSection(display_name))
             emit(Message("(no checks registered for this group yet)", "warning"))
             continue
-        results = healthcheck.run_group_checks(ctx, group_checks, key)
-        all_results += results
         emit(CheckSection(
             display_name,
-            scope_width=max((len(r.scope) for r in results), default=20),
-            label_width=max((len(r.check) for r in results), default=6),
+            scope_width=max((len(scope) for scope, _ in plans[key]), default=20),
+            label_width=max((len(name) for name, _ in group_checks), default=6),
         ))
-        for r in results:
-            status = {True: "OK", False: "FAIL", None: "SKIP"}[r.passed]
-            emit(CheckLine(r.scope, status, r.detail, label=r.check))
+
+        def started(name: str, section: str = display_name) -> None:
+            emit(CheckProgress(section, "running", label=name))
+
+        def done(name: str, results: list[healthcheck.CheckResult], section: str = display_name) -> None:
+            for r in results:
+                status = {True: "OK", False: "FAIL", None: "SKIP"}[r.passed]
+                emit(CheckLine(r.scope, status, r.detail, label=r.check, section=section))
+            emit(CheckProgress(section, "done", label=name))
+
+        all_results += healthcheck.run_group_checks(ctx, group_checks, key, on_start=started, on_done=done)
 
     stopped = ctx.stopped()
     if stopped:

@@ -112,7 +112,9 @@
   const scopeName = (scope) => (isGroup(scope) ? "group" : scope);
   const actKey = (step, scope, index) => `${step}|${scope}|${index}`;
 
-  const freshChecks = () => ({ items: [], result: null, error: null, done: false, report: null, reportPath: null });
+  // items: what the results area shows, in order (headings, plans, lines, messages); plans: the
+  // CheckPlan items by section, whose rows the results fill in.
+  const freshChecks = () => ({ items: [], plans: new Map(), result: null, error: null, done: false, report: null, reportPath: null });
   const freshRun = () => ({
     params: null, steps: [], actions: new Map(), current: null, view: null, follow: true,
     next: {}, questions: new Map(), log: [], pretest: freshChecks(), outcome: null, runId: null,
@@ -181,8 +183,44 @@
     }
   }
 
+  // A check announces its rows first (check_plan): they are listed at once, as waiting, and
+  // each result fills its own row. A result with no planned row (the indexers are the peers
+  // the cluster manager reports) goes after its check's other rows; when a check is done its
+  // rows still empty go.
   function onCheckEvent(c, e) {
-    if (e.type === "check_section" || e.type === "check_line" || e.type === "message") c.items.push(e);
+    const plan = e.section ? c.plans.get(e.section) : null;
+    switch (e.type) {
+      case "check_plan": {
+        const item = { type: "plan", section: e.section, rows: e.rows.map(([scope, label]) => ({ scope, label, state: "waiting", line: null })) };
+        c.plans.set(e.section, item);
+        c.items.push(item);
+        break;
+      }
+      case "check_section":
+        if (!c.plans.has(e.title)) c.items.push(e); // a plan draws its own heading
+        break;
+      case "check_line":
+        if (!plan) { c.items.push(e); break; }
+        {
+          const row = plan.rows.find((r) => !r.line && r.scope === e.scope && r.label === e.label);
+          if (row) Object.assign(row, { line: e, state: "done" });
+          else {
+            const last = plan.rows.map((r) => r.label).lastIndexOf(e.label);
+            plan.rows.splice(last < 0 ? plan.rows.length : last + 1, 0, { scope: e.scope, label: e.label, state: "done", line: e });
+          }
+        }
+        break;
+      case "check_progress": {
+        if (!plan) break;
+        const hits = (r) => !r.line && (!e.scope || r.scope === e.scope) && (!e.label || r.label === e.label);
+        if (e.state === "running") for (const r of plan.rows) { if (hits(r)) r.state = "running"; }
+        else if (e.state === "done") plan.rows = plan.rows.filter((r) => !hits(r));
+        break;
+      }
+      case "message":
+        c.items.push(e);
+        break;
+    }
   }
 
   function onRunEvent(R, e) {
@@ -1016,27 +1054,59 @@
 
   const STATUS_TEXT = { OK: "OK", FAIL: "Failed", SKIP: "Skipped", WARN: "Warning" };
 
-  function checksDom(items) {
+  const resultsTable = (body) => h("table", { class: "results" },
+    h("thead", null, h("tr", null, ["Host", "Check", "Result", "Detail"].map((t) => h("th", { text: t })))),
+    body);
+
+  function lineCells(it) {
+    return [
+      h("td", { class: "scope", text: it.scope }),
+      h("td", { text: it.label || "" }),
+      h("td", null, h("span", { class: `status ${it.status}`, text: STATUS_TEXT[it.status] || it.status })),
+      h("td", null, it.detail || "", it.raw ? h("pre", { text: it.raw }) : null),
+    ];
+  }
+
+  // A planned row with no result yet: being checked now, still queued, or (the check is
+  // over) never checked.
+  function pendingCells(row, live) {
+    const state = !live ? "unchecked" : row.state;
+    const text = { running: "Checking", waiting: "Waiting", unchecked: "Not checked" }[state];
+    const badge = h("span", { class: `status pending ${state}` }, text);
+    if (state === "running") badge.prepend(inPhase(h("span", { class: "spin", "aria-hidden": "true" })));
+    return [h("td", { class: "scope", text: row.scope }), h("td", { text: row.label }), h("td", null, badge), h("td")];
+  }
+
+  function planDom(plan, live) {
+    const done = plan.rows.filter((r) => r.line).length;
+    const running = plan.rows.filter((r) => !r.line && r.state === "running").length;
+    const count = live
+      ? `${done} of ${plan.rows.length} checked${running ? `, ${running} in progress` : ""}`
+      : `${done} of ${plan.rows.length} checked`;
+    return [
+      h("h3", null, plan.section, h("span", { class: "meta plan-count", text: ` ${count}` })),
+      resultsTable(h("tbody", null, plan.rows.map((r) =>
+        h("tr", { dataset: { state: r.line ? "done" : r.state } }, r.line ? lineCells(r.line) : pendingCells(r, live))))),
+    ];
+  }
+
+  function checksDom(items, live = false) {
     const root = h("div", { class: "checks" });
     let body = null;
     for (const it of items) {
-      if (it.type === "check_section") {
+      if (it.type === "plan") {
+        root.append(...planDom(it, live));
+        body = null;
+      } else if (it.type === "check_section") {
         root.append(h(it.sub ? "h4" : "h3", { text: it.title }));
         if (it.note) root.append(h("p", { class: "section-note", text: it.note }));
         body = null;
       } else if (it.type === "check_line") {
         if (!body) {
           body = h("tbody");
-          root.append(h("table", { class: "results" },
-            h("thead", null, h("tr", null, ["Host", "Check", "Result", "Detail"].map((t) => h("th", { text: t })))),
-            body));
+          root.append(resultsTable(body));
         }
-        body.append(h("tr", null,
-          h("td", { class: "scope", text: it.scope }),
-          h("td", { text: it.label || "" }),
-          h("td", null, h("span", { class: `status ${it.status}`, text: STATUS_TEXT[it.status] || it.status })),
-          h("td", null, it.detail || "", it.raw ? h("pre", { text: it.raw }) : null),
-        ));
+        body.append(h("tr", null, lineCells(it)));
       } else if (it.type === "message") {
         root.append(h("p", { class: `msg ${it.level || ""}`, text: it.text }));
         body = null;
@@ -1059,14 +1129,14 @@
     stop.textContent = stopping ? "Stopping after the checks in flight" : "Stop after the checks in flight";
     const status = $(`${prefix}-status`);
     if (stopping) setStatus(status, "Stopping: no new host is checked, the ones in flight finish first");
-    else if (running) setStatus(status, "Running: results appear as each host answers");
+    else if (running) setStatus(status, "Running: each row fills in as its host answers");
     else if (mine && c.error) setStatus(status, c.error, "error");
     else if (mine && c.done && c.result) {
       const r = c.result;
       const head = r.stopped ? "Stopped before the end" : "Finished";
       setStatus(status, `${head}: ${r.ok} OK, ${r.fail} failed, ${r.skip} skipped`, r.fail ? "error" : r.stopped ? "warning" : "ok");
     } else if (!busy()) setStatus(status, "");
-    $(`${prefix}-results`).replaceChildren(c.items.length ? checksDom(c.items) : "");
+    $(`${prefix}-results`).replaceChildren(c.items.length ? checksDom(c.items, running) : "");
     if (prefix === "hc") $("hc-report").replaceChildren(reportDom(c));
   }
 

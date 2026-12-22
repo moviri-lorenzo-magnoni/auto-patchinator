@@ -39,6 +39,12 @@
   change no longer matches the plan and is replaced by a fresh one.
 - A complete wave hides its steps behind a *Wave finished* banner (steps, duration, actions run,
   confirmed by hand, skipped); **Show the steps** brings them back. A stopped run keeps its steps.
+- The health-check and connectivity tabs list every row (host, identity, check) as soon as the
+  check starts, then fill each in as its answer comes: *Checking* (blinking) for the hosts in
+  flight, *Waiting* for the queued ones, *N of M checked* in the heading. New events `CheckPlan`
+  and `CheckProgress`; `CheckLine` names its section. The health check reports each check as it
+  ends instead of each group (the terminal prints a group's heading first, then its lines as
+  they come), and after a stop lists the planned hosts it did not reach as not checked.
 - Connectivity's host picker has one box per column (role) and one per site (*All of Milano*,
   *All of Roma*) that tick or clear all their hosts, e.g. every search head in one click.
 - The report shown at the end of a run or a health check has **Copy** (its markdown to the clipboard)
