@@ -131,7 +131,7 @@ python --version
 **2. Get the code.** Either clone it with Git:
 
 ```powershell
-git clone https://github.com/lorenzo-magnoni-moviri/auto-patchinator.git
+git clone https://github.com/moviri-lorenzo-magnoni/auto-patchinator.git
 cd auto-patchinator
 ```
 
