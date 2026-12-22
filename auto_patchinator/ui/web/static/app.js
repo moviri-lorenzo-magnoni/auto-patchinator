@@ -46,6 +46,15 @@
       "M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8",
       "M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15",
     ],
+    copy: [
+      "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z",
+      "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+    ],
+    download: [
+      "M12 15V3",
+      "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+      "m7 10 5 5 5-5",
+    ],
   };
   function icon(name) {
     const NS = "http://www.w3.org/2000/svg";
@@ -1016,11 +1025,56 @@
 
   function reportDom(target) {
     if (!target.report) return "";
+    const copied = target.copyState;
     return h("section", { class: "report" },
       h("div", { class: "report-head" },
         h("h2", { text: "Report" }),
-        h("span", { class: "path", text: target.reportPath || "" })),
+        h("div", { class: "report-actions" },
+          h("span", { class: "path", text: target.reportPath || "" }),
+          h("button", { class: "button secondary small", type: "button", onclick: () => copyReport(target) },
+            icon("copy"), copied === "ok" ? "Copied" : copied === "failed" ? "Copy failed" : "Copy"),
+          h("button", { class: "button secondary small", type: "button", onclick: () => downloadReport(target) },
+            icon("download"), "Download"),
+          h("span", { class: "sr-only", role: "status",
+            text: copied === "ok" ? "Report copied to the clipboard" : copied === "failed" ? "The report could not be copied" : "" }))),
       markdownDom(target.report));
+  }
+
+  // The file name the report has on disk (reports/run-<id>.md), whichever separator the path uses.
+  function reportFileName(target) {
+    const name = (target.reportPath || "").split(/[\\/]/).pop();
+    return name || "report.md";
+  }
+
+  // Both work on the text the page shows, so they always match it: the server only keeps the
+  // current activity's report, which a later health check replaces.
+  async function copyReport(target) {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(target.report);
+      ok = true;
+    } catch {
+      // No clipboard API (or it was refused): the older copy command on a hidden textarea.
+      const area = h("textarea", { class: "sr-only", readonly: true });
+      area.value = target.report;
+      document.body.append(area);
+      area.select();
+      try { ok = document.execCommand("copy"); } catch { ok = false; }
+      area.remove();
+    }
+    target.copyState = ok ? "ok" : "failed";
+    clearTimeout(target.copyTimer);
+    target.copyTimer = setTimeout(() => { target.copyState = null; schedule(); }, 2000);
+    schedule();
+  }
+
+  function downloadReport(target) {
+    const url = URL.createObjectURL(new Blob([target.report], { type: "text/markdown;charset=utf-8" }));
+    const link = h("a", { href: url, download: reportFileName(target), hidden: true });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function markdownDom(text) {

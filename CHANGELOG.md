@@ -37,6 +37,8 @@
   report line, so a failed bootstrap is retried without redoing the members. `captain_switch
   --action dynamic` runs them in order and stops at the first failure. A run saved before this
   change no longer matches the plan and is replaced by a fresh one.
+- The report shown at the end of a run or a health check has **Copy** (its markdown to the clipboard)
+  and **Download** (saved under its file name on disk) buttons; both use the text the page shows.
 - Dry and LIVE runs keep their progress apart: a dry run saves it in `state/dry-run/`, a LIVE run in
   `state/`, and every saved run records its mode (`RunState.dry_run`). A run is offered for resume only
   in its own mode, so a LIVE run can never take over a dry run's progress (it would skip every action

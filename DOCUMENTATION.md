@@ -1230,11 +1230,14 @@ pushing `N` higher than 3 on a live wave.
    included. **Closing the server** (Ctrl+C in its terminal) stops a running wave after
    the actions in flight and keeps the progress for a resume.
 10. **At the end** the page says how the run ended (complete, stopped, or not started)
-    and shows the report, the same `reports/report-<id>.md` the terminal writes.
+    and shows the report, the same `reports/report-<id>.md` the terminal writes. **Copy**
+    puts the report's markdown on the clipboard (to paste into a mail or a ticket);
+    **Download** saves it under its file name on disk. Both take the text the page shows.
 
 The **Health check** and **Connectivity** tabs run the same checks as `health-check` and
 `check-connectivity` (choose the group, or the identity and the hosts) and show the
-results as a table, plus the health-check report. **Stop after the checks in flight**
+results as a table, plus the health-check report (with the same **Copy** and
+**Download** buttons). **Stop after the checks in flight**
 (one click: the checks only read) starts no new host or check; the ones in flight finish,
 since an SSH command is never cut off. A stopped connectivity check lists the hosts it
 did not reach as SKIP (*not checked: stopped*). A stopped health check lists the checks
