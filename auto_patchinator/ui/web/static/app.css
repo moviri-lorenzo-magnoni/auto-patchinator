@@ -252,8 +252,13 @@ input:focus, select:focus { border-color: var(--ink); }
 
 .check { display: flex; align-items: center; gap: var(--s2); cursor: pointer; }
 .host-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--s4); margin-top: var(--s3); }
-.host-picker h4 { font-size: 14px; color: var(--ink-2); margin-bottom: var(--s1); }
 .host-picker label { font-size: 14px; }
+.host-picker .meta { color: var(--ink-2); }
+/* The site boxes span the whole row, above the columns. */
+.site-picks { grid-column: 1 / -1; display: flex; gap: var(--s5); flex-wrap: wrap; padding-bottom: var(--s3); border-bottom: 1px solid var(--hairline); }
+.host-col { display: flex; flex-direction: column; gap: var(--s1); }
+.host-picker .group-check { font-weight: 500; }
+.host-col .group-check { padding-bottom: var(--s1); margin-bottom: var(--s1); border-bottom: 1px solid var(--hairline); }
 
 .inline-status { font-size: 14px; color: var(--ink-2); }
 .inline-status.error { color: var(--stop); }
@@ -275,6 +280,16 @@ input:focus, select:focus { border-color: var(--ink); }
 .note.error { border-color: var(--stop); background: var(--stop-bg); }
 .note.success { border-color: var(--go); background: var(--go-bg); }
 .note.info { border-color: var(--rule); }
+
+/* A complete wave: this stands in for the steps (which "Show the steps" brings back). */
+.finished-banner {
+  display: grid; grid-template-columns: auto 1fr auto; gap: var(--s4); align-items: center;
+  margin-top: var(--s4); padding: var(--s5); max-width: 90ch;
+  border: 1px solid var(--go); border-radius: 4px; background: var(--go-bg);
+}
+.finished-banner .lamp { width: 16px; height: 16px; border-radius: 50%; background: var(--go); }
+.finished-banner h2 { font-size: 20px; }
+.finished-banner p { margin-top: var(--s1); color: var(--ink-2); }
 
 /* ------------------------------------------------------------- the track -- */
 /* The wave's steps as stations on a line: each has a lamp on the rail. */

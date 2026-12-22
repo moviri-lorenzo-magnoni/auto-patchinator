@@ -37,6 +37,10 @@
   report line, so a failed bootstrap is retried without redoing the members. `captain_switch
   --action dynamic` runs them in order and stops at the first failure. A run saved before this
   change no longer matches the plan and is replaced by a fresh one.
+- A complete wave hides its steps behind a *Wave finished* banner (steps, duration, actions run,
+  confirmed by hand, skipped); **Show the steps** brings them back. A stopped run keeps its steps.
+- Connectivity's host picker has one box per column (role) and one per site (*All of Milano*,
+  *All of Roma*) that tick or clear all their hosts, e.g. every search head in one click.
 - The report shown at the end of a run or a health check has **Copy** (its markdown to the clipboard)
   and **Download** (saved under its file name on disk) buttons; both use the text the page shows.
 - Dry and LIVE runs keep their progress apart: a dry run saves it in `state/dry-run/`, a LIVE run in

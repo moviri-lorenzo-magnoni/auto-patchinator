@@ -117,6 +117,7 @@
     params: null, steps: [], actions: new Map(), current: null, view: null, follow: true,
     next: {}, questions: new Map(), log: [], pretest: freshChecks(), outcome: null, runId: null,
     resumed: false, finished: false, error: null, report: null, reportPath: null,
+    startedAt: null, endedAt: null, showSteps: false, // a complete wave hides its steps behind a banner
   });
 
   const S = {
@@ -191,6 +192,7 @@
       case "check_section":
       case "check_line": R.pretest.items.push(e); break;
       case "run_started":
+        R.startedAt = e.ts;
         R.runId = e.run_id;
         R.resumed = e.resumed;
         for (const [step, scope, index, status] of e.finished || []) {
@@ -245,6 +247,7 @@
         break;
       }
       case "run_finished":
+        R.endedAt = e.ts;
         R.outcome = e.outcome;
         R.runId = e.run_id || R.runId;
         break;
@@ -400,6 +403,8 @@
     $("new-run").hidden = !R.finished;
 
     renderOutcome(R);
+    // A complete wave has nothing left to follow: the banner stands in for the steps.
+    document.querySelector("#run-live .run-body").hidden = wholeWaveDone(R) && !R.showSteps;
     renderQuestions(R);
     fill($("pretest"), pretestDom(R));
     renderRail(R);
@@ -408,10 +413,54 @@
     $("run-report").replaceChildren(reportDom(R));
   }
 
+  const wholeWaveDone = (R) => R.outcome === "complete" && !R.error;
+
+  // "85 actions run, 10 confirmed by hand, 2 skipped": what the run did, from the actions' states.
+  function finishedSummary(R) {
+    const n = { run: 0, hand: 0, skipped: 0, earlier: 0 };
+    for (const a of R.actions.values()) {
+      if (a.via === "earlier") n.earlier += 1;
+      else if (a.status === "skipped") n.skipped += 1;
+      else if (a.status === "success") n[a.via === "manual" || a.via === "operator" ? "hand" : "run"] += 1;
+    }
+    const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    const parts = [plural(n.run, "action run", "actions run")];
+    if (n.hand) parts.push(`${n.hand} confirmed by hand`);
+    if (n.skipped) parts.push(`${n.skipped} skipped`);
+    if (n.earlier) parts.push(`${n.earlier} done before the resume`);
+    return parts.join(", ");
+  }
+
+  function finishedBanner(R) {
+    const dry = R.params && R.params.dry_run;
+    const took = R.startedAt && R.endedAt ? secondsBetween(R.startedAt, R.endedAt) : null;
+    const steps = `All ${R.steps.length} ${R.steps.length === 1 ? "step" : "steps"} done${took != null ? ` in ${fmtDuration(took)}` : ""}`;
+    return h("section", { class: "finished-banner", "aria-labelledby": "finished-title" },
+      h("span", { class: "lamp", "aria-hidden": "true" }),
+      h("div", null,
+        h("h2", { id: "finished-title", text: dry ? "Dry run finished" : "Wave finished" }),
+        h("p", { text: `${steps}: ${finishedSummary(R)}.${dry ? " Simulated: nothing was sent to the nodes." : ""} The report is below.` })),
+      h("button", { class: "button secondary small", type: "button", "aria-expanded": String(R.showSteps),
+        onclick: () => { R.showSteps = !R.showSteps; schedule(); } },
+        R.showSteps ? "Hide the steps" : "Show the steps"));
+  }
+
+  let renderedOutcome = "";
   function renderOutcome(R) {
+    if (wholeWaveDone(R)) {
+      // Redrawn only when it changes, so its button keeps the keyboard focus.
+      const sig = `done|${R.showSteps}|${R.endedAt}|${R.actions.size}`;
+      if (sig !== renderedOutcome) {
+        const hadFocus = $("run-outcome").contains(document.activeElement);
+        fill($("run-outcome"), finishedBanner(R));
+        if (hadFocus) $("run-outcome").querySelector("button").focus();
+        renderedOutcome = sig;
+      }
+      return;
+    }
+    renderedOutcome = "";
     let note = null;
     if (R.error) note = ["error", `The run ended with an error: ${R.error}`];
-    else if (R.outcome === "complete") note = ["success", "The wave is complete"];
     else if (R.outcome === "stopped") note = ["warning", "The run stopped before the end of the wave. Start the same plan again to resume it, if you kept the progress."];
     else if (R.outcome === "aborted") note = ["info", "Nothing was done: the run was not started"];
     $("run-outcome").replaceChildren(note ? h("div", { class: `note ${note[0]}`, text: note[1] }) : "");
@@ -1324,31 +1373,74 @@
     schedule();
   }
 
+  // The host picker's columns, in this order; a role the page does not know goes last, as is.
+  const ROLE_COLUMNS = [
+    ["search_head_stretched", "Search heads"],
+    ["search_head_simple", "MSO search heads"],
+    ["indexer", "Indexers"],
+    ["forwarder", "Forwarders"],
+    ["deployer", "Deployers"],
+  ];
+  const SITE_NAMES = { milano: "Milano", roma: "Roma" };
+  const siteName = (site) => SITE_NAMES[site] || site;
+
   let hostsLoaded = false;
   async function loadHosts() {
     if (hostsLoaded) return;
     try {
       const hosts = await api("GET", "/api/hosts");
-      const byRole = new Map();
+      const byRole = new Map(ROLE_COLUMNS.map(([role]) => [role, []]));
+      const sites = new Map();
       for (const host of hosts) {
         if (!byRole.has(host.role)) byRole.set(host.role, []);
         byRole.get(host.role).push(host);
+        sites.set(host.site, (sites.get(host.site) || 0) + 1);
       }
-      $("cc-hosts").replaceChildren(...[...byRole.entries()].map(([role, list]) => h("div", null,
-        h("h4", { text: role.replace(/_/g, " ") }),
-        list.map((host) => h("label", { class: "check" },
-          h("input", { type: "checkbox", value: host.hostname }), `${host.hostname} (${host.site})`)),
-      )));
+      const roleName = (role) => (ROLE_COLUMNS.find(([r]) => r === role) || [role, role.replace(/_/g, " ")])[1];
+      // A group box ticks or clears every host it covers, and shows (ticked, empty or a dash)
+      // how many of them are picked; it is not a filter.
+      const groupBox = (label, count, data) => h("label", { class: "check group-check" },
+        h("input", { type: "checkbox", dataset: data }), `${label} `, h("span", { class: "meta", text: `(${count})` }));
+      fill($("cc-hosts"),
+        h("div", { class: "site-picks", role: "group", "aria-label": "Pick every host of a site" },
+          [...sites.entries()].map(([site, count]) => groupBox(`All of ${siteName(site)}`, count, { site }))),
+        [...byRole.entries()].filter(([, list]) => list.length).map(([role, list]) =>
+          h("div", { class: "host-col", role: "group", "aria-label": roleName(role) },
+            groupBox(roleName(role), list.length, { role }),
+            list.map((host) => h("label", { class: "check" },
+              h("input", { type: "checkbox", value: host.hostname, dataset: { hostRole: host.role, hostSite: host.site } }),
+              host.hostname, h("span", { class: "meta", text: ` ${siteName(host.site)}` }))))));
       hostsLoaded = true;
+      syncHostGroups();
     } catch (err) {
       setStatus($("cc-status"), err.message, "error");
     }
   }
 
+  const hostBoxes = () => [...$("cc-hosts").querySelectorAll("input[value]")];
+  const coveredBy = (box) => hostBoxes().filter((host) =>
+    box.dataset.role ? host.dataset.hostRole === box.dataset.role : host.dataset.hostSite === box.dataset.site);
+
+  function syncHostGroups() {
+    for (const box of $("cc-hosts").querySelectorAll("input[data-role], input[data-site]")) {
+      const hosts = coveredBy(box);
+      const picked = hosts.filter((host) => host.checked).length;
+      box.checked = hosts.length > 0 && picked === hosts.length;
+      box.indeterminate = picked > 0 && picked < hosts.length;
+    }
+  }
+
+  function onHostPick(ev) {
+    const box = ev.target;
+    if (!(box instanceof HTMLInputElement)) return;
+    if (box.dataset.role || box.dataset.site) for (const host of coveredBy(box)) host.checked = box.checked;
+    syncHostGroups();
+  }
+
   async function startConnectivity() {
     const status = $("cc-status");
     const all = $("cc-all").checked;
-    const hosts = all ? null : [...$("cc-hosts").querySelectorAll("input:checked")].map((i) => i.value);
+    const hosts = all ? null : hostBoxes().filter((i) => i.checked).map((i) => i.value);
     if (!all && !hosts.length) { setStatus(status, "Pick at least one host, or check every host", "error"); return; }
     setStatus(status, "Starting…");
     try {
@@ -1460,6 +1552,7 @@
   function fmtDuration(seconds) {
     if (seconds < 60) return `${seconds} s`;
     const m = Math.floor(seconds / 60);
+    if (m >= 60) return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
     return `${m} min ${String(seconds % 60).padStart(2, "0")} s`;
   }
 
@@ -1510,6 +1603,7 @@
     $("hc-stop").addEventListener("click", () => stopCheck("hc"));
     $("cc-stop").addEventListener("click", () => stopCheck("cc"));
     $("cc-all").addEventListener("change", (ev) => { $("cc-hosts").hidden = ev.target.checked; });
+    $("cc-hosts").addEventListener("change", onHostPick);
     $("settings-form").addEventListener("submit", saveSettings);
 
     // Drop an .xlsx anywhere to upload it.
